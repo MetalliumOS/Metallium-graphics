@@ -22,7 +22,7 @@ Decided 2026-12-11: **a 2D stack first.** Software rendering, no GPU needed, run
 1. `metallium-swapchain` (done): the double-buffer bookkeeping, tested on the host.
 2. (done 2026-12-11) Eclipse uses it: `flip_frame` is buffer calls and the driver call; Eclipse's own `flip.rs` is gone and its tests live here. Verified on the phone (desktop with the greeter, settings and files programs, touch, no refusal from the driver); not run in QEMU.
 3. (done 2026-12-11) `metallium-surface`: the buffer description and the `Presenter` over the three present paths, with the fallbacks (a fence that does not come, a driver that does not flip, a restarted driver). Eclipse uses it; its frame code is `begin_frame`, draw, `end_frame`. Not yet: the greeter and the console, which still present by their own calls.
-4. Measure the canvas on the phone (the display driver's timing build already prints copy and kick times) and on QEMU; fix what shows up first. Possibly SIMD (`core::arch` NEON) behind a safe wrapper in this repository, which is where `unsafe` would have to be allowed (the workspace forbids it now).
+4. (done 2026-12-11, first round: see `docs/PERFORMANCE.md`) Measure the canvas on the phone (the display driver's timing build already prints copy and kick times) and on QEMU; fix what shows up first. Possibly SIMD (`core::arch` NEON) behind a safe wrapper in this repository, which is where `unsafe` would have to be allowed (the workspace forbids it now).
 5. The command list (item 5 above) and a renderer for it.
 6. Migration of `metallium-gfx` here, if wanted (below).
 
