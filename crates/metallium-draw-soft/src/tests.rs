@@ -1,5 +1,6 @@
 use super::*;
 use alloc::vec;
+use metallium_draw::wire::{self, WireError};
 use metallium_draw::{FaceId, Frame, ImageId, ImageRef, NoImages, Rect as DRect};
 
 const W: i32 = 64;
@@ -596,4 +597,221 @@ fn a_blit_is_always_in_the_diff() {
         "the image may have changed: {d:?}"
     );
     assert!(!d.iter().any(|q| q.contains(0, 0)));
+}
+
+/// Lists with no image commands (a message cannot carry them), from `n` seeds: each of one to eight random commands.
+fn wire_lists(n: u64) -> Vec<CommandList> {
+    let mut out = Vec::new();
+    for seed in 0..n {
+        let mut r = Rng(seed * 7919 + 1);
+        let mut l = CommandList::new();
+        for _ in 0..1 + r.next() % 8 {
+            random_command(&mut r, &mut l);
+        }
+        if wire::encode(&l).is_ok() {
+            out.push(l);
+        }
+    }
+    out
+}
+
+fn draw_on_noise(l: &CommandList) -> Vec<u32> {
+    let mut px = noise_canvas();
+    render(l, &NoImages, &mut Canvas::new(&mut px, W, H, W));
+    px
+}
+
+#[test]
+fn a_list_survives_the_wire_and_draws_the_same() {
+    let lists = wire_lists(4000);
+    assert!(lists.len() > 2000, "{} lists without images", lists.len());
+    for (k, l) in lists.iter().enumerate() {
+        let bytes = wire::encode(l).unwrap();
+        let back =
+            wire::decode(&bytes, 16_384, 256 * 1024).unwrap_or_else(|e| panic!("list {k}: {e:?}"));
+        assert!(
+            l.same_commands(&back),
+            "list {k}: the commands changed on the way"
+        );
+        assert_eq!(
+            draw_on_noise(l),
+            draw_on_noise(&back),
+            "list {k}: different pixels"
+        );
+        assert_eq!(
+            wire::encode(&back).unwrap(),
+            bytes,
+            "list {k}: encoding twice differs"
+        );
+    }
+}
+
+#[test]
+fn a_list_with_an_image_is_not_sent() {
+    let mut l = CommandList::new();
+    l.fill(DRect::new(0, 0, 4, 4), 1).unwrap();
+    l.blit(ImageId(1), 0, 0).unwrap();
+    assert_eq!(wire::encode(&l), Err(WireError::Image));
+}
+
+#[test]
+fn a_message_cut_short_or_added_to_is_refused() {
+    for l in wire_lists(300) {
+        let bytes = wire::encode(&l).unwrap();
+        for n in 0..bytes.len() {
+            assert!(
+                wire::decode(&bytes[..n], 16_384, 256 * 1024).is_err(),
+                "{n} of {} bytes were taken",
+                bytes.len()
+            );
+        }
+        let mut more = bytes.clone();
+        more.push(0);
+        assert_eq!(
+            wire::decode(&more, 16_384, 256 * 1024).err(),
+            Some(WireError::Length)
+        );
+    }
+}
+
+#[test]
+fn bytes_nobody_trusts_never_panic_and_what_is_taken_can_be_drawn() {
+    let mut taken = 0;
+    let mut refused = 0;
+    let mut r = Rng(99);
+    for l in wire_lists(600) {
+        let bytes = wire::encode(&l).unwrap();
+        for _ in 0..20 {
+            let mut b = bytes.clone();
+            for _ in 0..1 + r.next() % 4 {
+                let at = r.next() as usize % b.len();
+                b[at] = r.next() as u8;
+            }
+            match wire::decode(&b, 16_384, 256 * 1024) {
+                Ok(l) => {
+                    taken += 1;
+                    // whatever was taken draws (absurd numbers included) without a panic, here and at an offset
+                    draw_on_noise(&l);
+                    let mut px = noise_canvas();
+                    render_at(&l, &NoImages, &mut Canvas::new(&mut px, W, H, W), -5, 7);
+                }
+                Err(_) => refused += 1,
+            }
+        }
+    }
+    assert!(
+        taken > 1000 && refused > 1000,
+        "taken {taken}, refused {refused}"
+    );
+}
+
+#[test]
+fn a_message_that_claims_more_than_it_holds_costs_nothing() {
+    // a polygon of four billion points, and 4 billion commands, in a message of a few bytes
+    let mut m = vec![wire::VERSION];
+    m.extend_from_slice(&1u32.to_le_bytes());
+    m.push(11); // Poly
+    m.extend_from_slice(&0u32.to_le_bytes());
+    m.extend_from_slice(&255u32.to_le_bytes());
+    m.extend_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(
+        wire::decode(&m, 16_384, 256 * 1024).err(),
+        Some(WireError::Length)
+    );
+    let mut m = vec![wire::VERSION];
+    m.extend_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(
+        wire::decode(&m, 16_384, 256 * 1024).err(),
+        Some(WireError::Length)
+    );
+    // wrong version, unknown tag, unknown face, text that is not UTF-8
+    assert_eq!(
+        wire::decode(&[2, 0, 0, 0, 0], 10, 10).err(),
+        Some(WireError::Version)
+    );
+    assert_eq!(
+        wire::decode(&[1, 1, 0, 0, 0, 200], 10, 10).err(),
+        Some(WireError::Tag(200))
+    );
+    assert_eq!(
+        wire::decode(&[1, 1, 0, 0, 0, 14], 10, 10).err(),
+        Some(WireError::Tag(14))
+    );
+    let mut text = vec![wire::VERSION, 1, 0, 0, 0, 9];
+    text.extend_from_slice(&[0; 12]); // x, y, scale
+    text.extend_from_slice(&[0; 8]); // colour, alpha
+    text.extend_from_slice(&1u32.to_le_bytes());
+    text.push(0xFF);
+    assert_eq!(wire::decode(&text, 10, 10).err(), Some(WireError::Utf8));
+    let mut face = vec![wire::VERSION, 1, 0, 0, 0, 10];
+    face.extend_from_slice(&[0; 8]);
+    face.push(9);
+    face.extend_from_slice(&[0; 12]);
+    assert_eq!(wire::decode(&face, 10, 10).err(), Some(WireError::Face(9)));
+}
+
+#[test]
+fn a_message_past_the_list_limits_is_refused() {
+    let mut l = CommandList::new();
+    for i in 0..50 {
+        l.fill(DRect::new(i, 0, 1, 1), 5).unwrap();
+    }
+    let bytes = wire::encode(&l).unwrap();
+    assert!(wire::decode(&bytes, 50, 1000).is_ok());
+    assert_eq!(
+        wire::decode(&bytes, 49, 1000).err(),
+        Some(WireError::Full(metallium_draw::Full::Commands))
+    );
+    let mut t = CommandList::new();
+    t.label(0, 0, FaceId::Body, 1, 255, "0123456789").unwrap();
+    let bytes = wire::encode(&t).unwrap();
+    assert_eq!(
+        wire::decode(&bytes, 10, 9).err(),
+        Some(WireError::Full(metallium_draw::Full::Data))
+    );
+}
+
+/// A list drawn at an offset on a bigger canvas, inside a clip, looks exactly as it does alone, and nothing outside the clip changes.
+#[test]
+fn a_list_drawn_at_an_offset_is_the_same_picture_and_stays_in_its_clip() {
+    let (bw, bh, ox, oy) = (W + 40, H + 30, 17, 9);
+    let mut checked = 0;
+    for l in wire_lists(1500) {
+        let alone = draw_on_noise(&l);
+        let mut big: Vec<u32> = (0..bw * bh)
+            .map(|i| (i as u32).wrapping_mul(40503) & 0xFF_FFFF)
+            .collect();
+        let before = big.clone();
+        let mut c = Canvas::new(&mut big, bw, bh, bw);
+        c.set_clip(Rect::new(ox, oy, W, H));
+        // the window's own pixels are the noise the standalone run started from
+        let noise = noise_canvas();
+        for y in 0..H {
+            for x in 0..W {
+                c.fill(Rect::new(ox + x, oy + y, 1, 1), noise[(y * W + x) as usize]);
+            }
+        }
+        render_at(&l, &NoImages, &mut c, ox, oy);
+        c.set_clip(Rect::new(0, 0, bw, bh));
+        for y in 0..bh {
+            for x in 0..bw {
+                let got = big[(y * bw + x) as usize];
+                if (ox..ox + W).contains(&x) && (oy..oy + H).contains(&y) {
+                    assert_eq!(
+                        got,
+                        alone[((y - oy) * W + (x - ox)) as usize],
+                        "at ({x},{y}) inside the window"
+                    );
+                } else {
+                    assert_eq!(
+                        got,
+                        before[(y * bw + x) as usize],
+                        "at ({x},{y}) outside the window"
+                    );
+                }
+            }
+        }
+        checked += 1;
+    }
+    assert!(checked > 700);
 }

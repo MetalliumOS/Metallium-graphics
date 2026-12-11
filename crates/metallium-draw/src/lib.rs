@@ -14,6 +14,8 @@
 #![no_std]
 extern crate alloc;
 
+pub mod wire;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -123,6 +125,20 @@ pub const MAX_BLUR: i32 = 64;
 /// A layer or blur count inside `0..=MAX_BLUR`.
 pub fn sane_blur(v: i32) -> i32 {
     v.clamp(0, MAX_BLUR)
+}
+
+/// The largest corner radius, in pixels, that is drawn as asked. `metallium-gfx` squares distances in sixteenths of a pixel in an `i32` when it rounds a corner (and a
+/// shadow adds up to [`MAX_BLUR`] to the radius), so a radius much past 2000 overflows; no screen has a corner that large.
+pub const MAX_RADIUS: i32 = 1900;
+
+/// A corner radius inside `0..=MAX_RADIUS`.
+pub fn sane_radius(v: i32) -> i32 {
+    v.clamp(0, MAX_RADIUS)
+}
+
+/// An opacity or shadow strength inside `0..=255` (`metallium-gfx` multiplies them by sizes: a program's `u32` would overflow it).
+pub fn sane_alpha(v: u32) -> u32 {
+    v.min(255)
 }
 
 /// A coordinate or offset (in pixels) inside [`RECT_LIMIT`].

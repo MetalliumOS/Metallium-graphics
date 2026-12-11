@@ -5,8 +5,8 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use metallium_draw::{
-    sane_blur, sane_coord, sane_len, sane_pt, sane_rect, Cmd, CommandList, FaceId, ImageRef,
-    Images, Measure, Rect as DRect,
+    sane_alpha, sane_blur, sane_coord, sane_len, sane_pt, sane_radius, sane_rect, Cmd, CommandList,
+    FaceId, ImageRef, Images, Measure, Rect as DRect,
 };
 use metallium_gfx::font;
 use metallium_gfx::typeface::{self, Face};
@@ -92,6 +92,29 @@ pub struct Stats {
 /// Draw `list` on `canvas`. The canvas's clip is the one the list starts under and is restored when the list ends, even if the
 /// list leaves clips pushed.
 pub fn render(list: &CommandList, images: &dyn Images, canvas: &mut Canvas<'_>) -> Stats {
+    render_at(list, images, canvas, 0, 0)
+}
+
+/// [`render`] with the list's origin at `(ox, oy)` on the canvas: how a window's list, in the window's own coordinates, is drawn where the window is. Coordinates are brought inside
+/// the limits first and moved after, so the offset (itself brought inside the limits) cannot be used to push a position out of range; the canvas's clip, which the
+/// caller sets to the window's area, still bounds everything drawn.
+pub fn render_at(
+    list: &CommandList,
+    images: &dyn Images,
+    canvas: &mut Canvas<'_>,
+    ox: i32,
+    oy: i32,
+) -> Stats {
+    let (ox, oy) = (sane_coord(ox), sane_coord(oy));
+    // (these shadow the plain conversions with the same names: every position below goes through them)
+    let rect = |r: DRect| {
+        let q = rect(r);
+        Rect::new(q.x + ox, q.y + oy, q.w, q.h)
+    };
+    let sane_pt = |p| {
+        let (x, y) = sane_pt(p);
+        (x + ox * 16, y + oy * 16)
+    };
     let base = canvas.clip();
     let mut stack: Vec<Rect> = Vec::new();
     let mut st = Stats::default();
@@ -109,14 +132,16 @@ pub fn render(list: &CommandList, images: &dyn Images, canvas: &mut Canvas<'_>) 
                 }
             }
             Cmd::Fill { r, color } => canvas.fill(rect(r), color),
-            Cmd::FillBlend { r, color, alpha } => canvas.fill_blend(rect(r), color, alpha),
+            Cmd::FillBlend { r, color, alpha } => {
+                canvas.fill_blend(rect(r), color, sane_alpha(alpha))
+            }
             Cmd::GradientV { r, top, bottom } => canvas.gradient_v(rect(r), top, bottom),
             Cmd::FillRound {
                 r,
                 radius,
                 color,
                 alpha,
-            } => canvas.fill_round(rect(r), sane_len(radius), color, alpha),
+            } => canvas.fill_round(rect(r), sane_radius(radius), color, sane_alpha(alpha)),
             Cmd::Shadow {
                 r,
                 radius,
@@ -125,9 +150,9 @@ pub fn render(list: &CommandList, images: &dyn Images, canvas: &mut Canvas<'_>) 
                 offset_y,
             } if !sane_rect(r).is_empty() => canvas.shadow(
                 rect(r),
-                sane_len(radius),
+                sane_radius(radius),
                 sane_blur(layers),
-                strength,
+                sane_alpha(strength),
                 sane_coord(offset_y),
             ),
             Cmd::ShadowColor {
@@ -139,9 +164,9 @@ pub fn render(list: &CommandList, images: &dyn Images, canvas: &mut Canvas<'_>) 
                 color,
             } if !sane_rect(r).is_empty() => canvas.shadow_color(
                 rect(r),
-                sane_len(radius),
+                sane_radius(radius),
                 sane_blur(blur),
-                strength,
+                sane_alpha(strength),
                 sane_coord(offset_y),
                 color,
             ),
@@ -149,7 +174,7 @@ pub fn render(list: &CommandList, images: &dyn Images, canvas: &mut Canvas<'_>) 
             Cmd::Shadow { .. } | Cmd::ShadowColor { .. } => {}
             Cmd::Blit { image, x, y } => match images.image(image) {
                 Some(ImageRef { px, w, h, stride }) => {
-                    canvas.blit(px, w, h, stride, sane_coord(x), sane_coord(y))
+                    canvas.blit(px, w, h, stride, sane_coord(x) + ox, sane_coord(y) + oy)
                 }
                 None => st.missing_images += 1,
             },
@@ -159,9 +184,15 @@ pub fn render(list: &CommandList, images: &dyn Images, canvas: &mut Canvas<'_>) 
                 radius,
                 alpha,
             } => match images.image(image) {
-                Some(ImageRef { px, w, h, stride }) => {
-                    canvas.blit_scaled(px, w, h, stride, rect(dst), sane_len(radius), alpha)
-                }
+                Some(ImageRef { px, w, h, stride }) => canvas.blit_scaled(
+                    px,
+                    w,
+                    h,
+                    stride,
+                    rect(dst),
+                    sane_radius(radius),
+                    sane_alpha(alpha),
+                ),
                 None => st.missing_images += 1,
             },
             Cmd::Text {
@@ -175,11 +206,11 @@ pub fn render(list: &CommandList, images: &dyn Images, canvas: &mut Canvas<'_>) 
                 // (metallium-gfx's text adds a glyph's offset to x and y unchecked: a position this far out is off every canvas
                 // anyway, so clamping it changes nothing that can be seen and keeps the sum inside i32)
                 canvas.text(
-                    x.clamp(-FAR, FAR),
-                    y.clamp(-FAR, FAR),
-                    scale,
+                    x.clamp(-FAR, FAR) + ox,
+                    y.clamp(-FAR, FAR) + oy,
+                    scale.clamp(1, 16),
                     color,
-                    alpha,
+                    sane_alpha(alpha),
                     list.text_of(text),
                 );
             }
@@ -192,18 +223,18 @@ pub fn render(list: &CommandList, images: &dyn Images, canvas: &mut Canvas<'_>) 
                 text,
             } => {
                 canvas.label(
-                    x.clamp(-FAR, FAR),
-                    y.clamp(-FAR, FAR),
+                    x.clamp(-FAR, FAR) + ox,
+                    y.clamp(-FAR, FAR) + oy,
                     face(id),
                     color,
-                    alpha,
+                    sane_alpha(alpha),
                     list.text_of(text),
                 );
             }
             Cmd::Poly { pts, color, alpha } => {
                 // (a polygon's edges are worked out in i32 sixteenths: points past the limit are brought in, see `metallium_draw::POINT_LIMIT`)
                 let p: Vec<_> = list.points_of(pts).iter().map(|&p| sane_pt(p)).collect();
-                canvas.fill_poly(&p, color, alpha)
+                canvas.fill_poly(&p, color, sane_alpha(alpha))
             }
             Cmd::Line {
                 a,
@@ -211,9 +242,15 @@ pub fn render(list: &CommandList, images: &dyn Images, canvas: &mut Canvas<'_>) 
                 width,
                 color,
                 alpha,
-            } => canvas.line(sane_pt(a), sane_pt(b), sane_len(width), color, alpha),
+            } => canvas.line(
+                sane_pt(a),
+                sane_pt(b),
+                sane_len(width),
+                color,
+                sane_alpha(alpha),
+            ),
             Cmd::Disc { c, r, color, alpha } => {
-                canvas.fill_disc(sane_pt(c), sane_len(r), color, alpha)
+                canvas.fill_disc(sane_pt(c), sane_len(r), color, sane_alpha(alpha))
             }
         }
     }
