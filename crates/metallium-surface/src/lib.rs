@@ -15,8 +15,8 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-pub use metallium_swapchain::{copy_rect, Rect};
 use metallium_swapchain::Swapchain;
+pub use metallium_swapchain::{copy_rect, Rect};
 
 /// How the words of a buffer are laid out. The OS's framebuffers are 32 bits a pixel, `0x00RRGGBB`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -39,7 +39,12 @@ impl BufferDesc {
         if width <= 0 || height <= 0 || stride < width {
             return None;
         }
-        let d = BufferDesc { width, height, stride, format };
+        let d = BufferDesc {
+            width,
+            height,
+            stride,
+            format,
+        };
         d.words()?;
         Some(d)
     }
@@ -68,19 +73,32 @@ impl BufferDesc {
 
     /// `r` cut to the picture; `None` if nothing of it is inside.
     pub fn clip(&self, r: Rect) -> Option<Rect> {
-        let (x0, y0, x1, y1) = (r.x.max(0), r.y.max(0), r.right().min(self.width), r.bottom().min(self.height));
+        let (x0, y0, x1, y1) = (
+            r.x.max(0),
+            r.y.max(0),
+            r.right().min(self.width),
+            r.bottom().min(self.height),
+        );
         (x0 < x1 && y0 < y1).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
     }
 }
 
 /// The display protocol's words: a rectangle is four 16-bit fields in one word (x, y, w, h from the low end).
 pub fn pack_rect(r: &Rect) -> u64 {
-    (r.x as u64 & 0xFFFF) | (r.y as u64 & 0xFFFF) << 16 | (r.w as u64 & 0xFFFF) << 32 | (r.h as u64 & 0xFFFF) << 48
+    (r.x as u64 & 0xFFFF)
+        | (r.y as u64 & 0xFFFF) << 16
+        | (r.w as u64 & 0xFFFF) << 32
+        | (r.h as u64 & 0xFFFF) << 48
 }
 
 /// The inverse of [`pack_rect`] for what a rectangle on a screen can be (non-negative fields).
 pub fn unpack_rect(v: u64) -> Rect {
-    Rect::new((v & 0xFFFF) as i32, (v >> 16 & 0xFFFF) as i32, (v >> 32 & 0xFFFF) as i32, (v >> 48) as i32)
+    Rect::new(
+        (v & 0xFFFF) as i32,
+        (v >> 16 & 0xFFFF) as i32,
+        (v >> 32 & 0xFFFF) as i32,
+        (v >> 48) as i32,
+    )
 }
 
 /// The numbers of the display protocol this crate needs, from the OS's `proto::gpu`.
@@ -159,7 +177,16 @@ impl<T: Transport> Presenter<T> {
     /// exists and flips are to be tried.
     pub fn new(t: T, proto: Proto, desc: BufferDesc, fence: u64, two: bool) -> Presenter<T> {
         let chain = two.then(|| Swapchain::new(desc.width, desc.height, 0));
-        Presenter { t, proto, desc, fence, pending: 0, chain, retrying: false, notes: Vec::new() }
+        Presenter {
+            t,
+            proto,
+            desc,
+            fence,
+            pending: 0,
+            chain,
+            retrying: false,
+            notes: Vec::new(),
+        }
     }
 
     pub fn desc(&self) -> &BufferDesc {
@@ -189,11 +216,21 @@ impl<T: Transport> Presenter<T> {
         match &self.chain {
             Some(c) => {
                 let f = c.begin();
-                Frame { draw: f.draw, from: f.from, catch_up: f.catch_up.to_vec(), everything: f.everything }
+                Frame {
+                    draw: f.draw,
+                    from: f.from,
+                    catch_up: f.catch_up.to_vec(),
+                    everything: f.everything,
+                }
             }
             None => {
                 self.wait_for_frame();
-                Frame { draw: 0, from: 0, catch_up: Vec::new(), everything: false }
+                Frame {
+                    draw: 0,
+                    from: 0,
+                    catch_up: Vec::new(),
+                    everything: false,
+                }
             }
         }
     }
@@ -209,9 +246,20 @@ impl<T: Transport> Presenter<T> {
                 let draw = c.begin().draw;
                 let send = c.send_list(changed);
                 let which = if draw == 0 { 0 } else { self.proto.back_buffer };
-                let flag = if self.fence != 0 { self.proto.async_flag } else { 0 };
-                let w0 = self.proto.flip | which << self.proto.buffer_shift | flag | c.generation() << 32;
-                let reply = self.t.call([w0, send.first().map_or(0, pack_rect), send.get(1).map_or(0, pack_rect)]);
+                let flag = if self.fence != 0 {
+                    self.proto.async_flag
+                } else {
+                    0
+                };
+                let w0 = self.proto.flip
+                    | which << self.proto.buffer_shift
+                    | flag
+                    | c.generation() << 32;
+                let reply = self.t.call([
+                    w0,
+                    send.first().map_or(0, pack_rect),
+                    send.get(1).map_or(0, pack_rect),
+                ]);
                 match reply {
                     Some(r) if r[0] == 0 => {
                         c.presented();
@@ -237,9 +285,17 @@ impl<T: Transport> Presenter<T> {
 
     /// Present rectangles of buffer 0, two to a call. With a fence the driver answers once it has the rectangles and copies them while the caller goes on.
     fn flush(&mut self, rects: &[Rect]) {
-        let flag = if self.fence != 0 { self.proto.async_flag } else { 0 };
+        let flag = if self.fence != 0 {
+            self.proto.async_flag
+        } else {
+            0
+        };
         for pair in rects.chunks(2) {
-            let r = self.t.call([self.proto.flush2 | flag, pack_rect(&pair[0]), pair.get(1).map_or(0, pack_rect)]);
+            let r = self.t.call([
+                self.proto.flush2 | flag,
+                pack_rect(&pair[0]),
+                pair.get(1).map_or(0, pack_rect),
+            ]);
             if let Some(r) = r {
                 if r[0] == 0 && r[1] != 0 {
                     self.pending = r[1]; // (a later frame's number is higher: waiting for it covers the earlier ones)

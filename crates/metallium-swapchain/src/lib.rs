@@ -39,10 +39,19 @@ impl Rect {
         self.w <= 0 || self.h <= 0
     }
     pub fn overlaps(&self, o: &Rect) -> bool {
-        !self.is_empty() && !o.is_empty() && self.x < o.right() && o.x < self.right() && self.y < o.bottom() && o.y < self.bottom()
+        !self.is_empty()
+            && !o.is_empty()
+            && self.x < o.right()
+            && o.x < self.right()
+            && self.y < o.bottom()
+            && o.y < self.bottom()
     }
     pub fn contains_rect(&self, o: &Rect) -> bool {
-        !o.is_empty() && o.x >= self.x && o.y >= self.y && o.right() <= self.right() && o.bottom() <= self.bottom()
+        !o.is_empty()
+            && o.x >= self.x
+            && o.y >= self.y
+            && o.right() <= self.right()
+            && o.bottom() <= self.bottom()
     }
 }
 
@@ -68,7 +77,12 @@ pub fn bounds(rs: &[Rect]) -> Option<Rect> {
     let first = it.next()?;
     let (mut x0, mut y0, mut x1, mut y1) = (first.x, first.y, first.right(), first.bottom());
     for r in it {
-        (x0, y0, x1, y1) = (x0.min(r.x), y0.min(r.y), x1.max(r.right()), y1.max(r.bottom()));
+        (x0, y0, x1, y1) = (
+            x0.min(r.x),
+            y0.min(r.y),
+            x1.max(r.right()),
+            y1.max(r.bottom()),
+        );
     }
     Some(Rect::new(x0, y0, x1 - x0, y1 - y0))
 }
@@ -127,7 +141,14 @@ pub struct Swapchain {
 impl Swapchain {
     /// A swapchain for a `w` x `h` screen, with the driver generation the caller starts with (0 when it has never asked: the driver answers with its own).
     pub fn new(w: i32, h: i32, generation: u64) -> Swapchain {
-        Swapchain { front: 0, synced: false, last: Vec::new(), generation, screen: (w, h), pending: Vec::new() }
+        Swapchain {
+            front: 0,
+            synced: false,
+            last: Vec::new(),
+            generation,
+            screen: (w, h),
+            pending: Vec::new(),
+        }
     }
 
     pub fn generation(&self) -> u64 {
@@ -146,7 +167,12 @@ impl Swapchain {
 
     /// Start a frame.
     pub fn begin(&self) -> Frame<'_> {
-        Frame { draw: 1 - self.front, from: self.front, catch_up: if self.synced { &self.last } else { &[] }, everything: !self.synced }
+        Frame {
+            draw: 1 - self.front,
+            from: self.front,
+            catch_up: if self.synced { &self.last } else { &[] },
+            everything: !self.synced,
+        }
     }
 
     /// The rectangles to send for a frame that changed `changed`: the whole screen when not synced, else what the last frame and this one changed, as at most
@@ -157,10 +183,20 @@ impl Swapchain {
         if !self.synced {
             return alloc::vec![screen];
         }
-        let both: Vec<Rect> = self.last.iter().chain(self.pending.iter()).copied().collect();
+        let both: Vec<Rect> = self
+            .last
+            .iter()
+            .chain(self.pending.iter())
+            .copied()
+            .collect();
         let mut out = coalesce(&both, MAX_SEND);
         for r in out.iter_mut() {
-            let (x0, y0, x1, y1) = (r.x.max(0), r.y.max(0), r.right().min(screen.w), r.bottom().min(screen.h));
+            let (x0, y0, x1, y1) = (
+                r.x.max(0),
+                r.y.max(0),
+                r.right().min(screen.w),
+                r.bottom().min(screen.h),
+            );
             *r = Rect::new(x0, y0, x1 - x0, y1 - y0);
         }
         out.retain(|r| !r.is_empty());
@@ -221,10 +257,17 @@ mod tests {
 
     #[test]
     fn coalesce_covers_every_input_in_few_rectangles() {
-        let (a, b, c) = (Rect::new(0, 0, 10, 10), Rect::new(100, 100, 5, 5), Rect::new(300, 0, 4, 4));
+        let (a, b, c) = (
+            Rect::new(0, 0, 10, 10),
+            Rect::new(100, 100, 5, 5),
+            Rect::new(300, 0, 4, 4),
+        );
         assert_eq!(coalesce(&[a, b], 2), [a, b]);
         assert_eq!(coalesce(&[], 2), []);
-        assert_eq!(coalesce(&[a, Rect::new(5, 5, 10, 10)], 2), [Rect::new(0, 0, 15, 15)]);
+        assert_eq!(
+            coalesce(&[a, Rect::new(5, 5, 10, 10)], 2),
+            [Rect::new(0, 0, 15, 15)]
+        );
         let all = coalesce(&[a, b, c], 2);
         assert_eq!(all, [Rect::new(0, 0, 304, 105)]);
         for r in [a, b, c] {
@@ -238,7 +281,10 @@ mod tests {
         let mut c = Swapchain::new(100, 50, 0);
         let f = c.begin();
         assert!(f.everything && f.catch_up.is_empty() && f.draw == 1 && f.from == 0);
-        assert_eq!(c.send_list(&[Rect::new(1, 1, 2, 2)]), [Rect::new(0, 0, 100, 50)]);
+        assert_eq!(
+            c.send_list(&[Rect::new(1, 1, 2, 2)]),
+            [Rect::new(0, 0, 100, 50)]
+        );
         c.presented();
         assert!(c.synced() && c.front() == 1);
     }
