@@ -76,3 +76,73 @@ fn bad_spans_give_nothing() {
 fn unknown_image_ids() {
     assert!(NoImages.image(ImageId(7)).is_none());
 }
+
+struct Fixed;
+impl Measure for Fixed {
+    fn label_bounds(&self, _: FaceId, x: i32, y: i32, s: &str) -> Rect {
+        Rect::new(x, y, 6 * s.len() as i32, 10)
+    }
+    fn text_bounds(&self, x: i32, y: i32, _: i32, s: &str) -> Rect {
+        Rect::new(x, y, 6 * s.len() as i32, 9)
+    }
+}
+
+#[test]
+fn rect_arithmetic_does_not_overflow() {
+    let big = Rect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX);
+    let _ = big.inflate(i32::MAX);
+    let _ = big.union(&Rect::new(i32::MAX - 1, 0, 100, 100));
+    let _ = big.intersect(&big);
+    assert!(Rect::new(0, 0, 0, 5).is_empty() && Rect::new(0, 0, -3, 5).is_empty());
+    assert_eq!(
+        Rect::new(0, 0, 4, 4).intersect(&Rect::new(2, 2, 4, 4)),
+        Rect::new(2, 2, 2, 2)
+    );
+    assert!(Rect::new(0, 0, 2, 2)
+        .intersect(&Rect::new(5, 5, 2, 2))
+        .is_empty());
+    assert_eq!(
+        Rect::new(0, 0, 2, 2).union(&Rect::new(5, 5, 2, 2)),
+        Rect::new(0, 0, 7, 7)
+    );
+    assert_eq!(
+        Rect::new(0, 0, 0, 0).union(&Rect::new(5, 5, 2, 2)),
+        Rect::new(5, 5, 2, 2)
+    );
+}
+
+#[test]
+fn damage_is_one_rectangle_per_drawing_command_cut_by_the_lists_clips() {
+    let mut l = CommandList::new();
+    l.fill(Rect::new(0, 0, 10, 10), 1).unwrap();
+    l.push_clip(Rect::new(5, 5, 100, 100)).unwrap();
+    l.fill(Rect::new(0, 0, 10, 10), 1).unwrap(); // cut to 5,5 5x5
+    l.fill(Rect::new(0, 0, 4, 4), 1).unwrap(); // wholly outside the clip: no entry
+    l.pop_clip().unwrap();
+    l.fill(Rect::new(20, 20, 3, 3), 1).unwrap();
+    let d = l.damage(&NoImages, &Fixed);
+    assert_eq!(
+        d,
+        [
+            Rect::new(0, 0, 10, 10),
+            Rect::new(5, 5, 5, 5),
+            Rect::new(20, 20, 3, 3)
+        ]
+    );
+}
+
+#[test]
+fn damage_of_the_other_commands() {
+    let mut l = CommandList::new();
+    l.shadow(Rect::new(10, 10, 20, 20), 4, 3, 100, 5).unwrap();
+    l.text(1, 2, 1, 0, 255, "ab").unwrap();
+    l.label(1, 2, FaceId::Body, 0, 255, "abc").unwrap();
+    l.blit(ImageId(9), 0, 0).unwrap(); // unknown: no entry
+    l.disc((16 * 10, 16 * 10), 16 * 4, 0, 255).unwrap();
+    let d = l.damage(&NoImages, &Fixed);
+    assert_eq!(d.len(), 4);
+    assert_eq!(d[0], Rect::new(7, 12, 26, 26));
+    assert_eq!(d[1], Rect::new(1, 2, 12, 9));
+    assert_eq!(d[2], Rect::new(1, 2, 18, 10));
+    assert!(d[3].contains(10, 10) && d[3].contains(6, 10) && d[3].contains(14, 10));
+}

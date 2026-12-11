@@ -29,10 +29,107 @@ impl Rect {
     pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Rect {
         Rect { x, y, w, h }
     }
+    pub fn is_empty(&self) -> bool {
+        self.w <= 0 || self.h <= 0
+    }
+    pub fn right(&self) -> i32 {
+        self.x.saturating_add(self.w)
+    }
+    pub fn bottom(&self) -> i32 {
+        self.y.saturating_add(self.h)
+    }
+    /// The overlap of two rectangles (empty when they do not meet).
+    pub fn intersect(&self, o: &Rect) -> Rect {
+        if self.is_empty() || o.is_empty() {
+            return Rect::default();
+        }
+        let (x, y) = (self.x.max(o.x), self.y.max(o.y));
+        let (r, b) = (self.right().min(o.right()), self.bottom().min(o.bottom()));
+        if r <= x || b <= y {
+            return Rect::default();
+        }
+        Rect::new(x, y, r - x, b - y)
+    }
+    /// The smallest rectangle holding both (an empty one adds nothing).
+    pub fn union(&self, o: &Rect) -> Rect {
+        if self.is_empty() {
+            return *o;
+        }
+        if o.is_empty() {
+            return *self;
+        }
+        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
+        let (r, b) = (self.right().max(o.right()), self.bottom().max(o.bottom()));
+        Rect::new(x, y, r.saturating_sub(x), b.saturating_sub(y))
+    }
+    /// Grown by `d` on every side (shrunk when negative), without overflowing.
+    pub fn inflate(&self, d: i32) -> Rect {
+        let w = (self.w as i64 + 2 * d as i64).clamp(0, i32::MAX as i64) as i32;
+        let h = (self.h as i64 + 2 * d as i64).clamp(0, i32::MAX as i64) as i32;
+        Rect::new(self.x.saturating_sub(d), self.y.saturating_sub(d), w, h)
+    }
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.x && y >= self.y && x < self.right() && y < self.bottom()
+    }
+}
+
+/// What a renderer knows that a list does not: how far text reaches (it depends on the typefaces).
+pub trait Measure {
+    /// The pixels a `Label` at `(x, y)` can touch.
+    fn label_bounds(&self, face: FaceId, x: i32, y: i32, s: &str) -> Rect;
+    /// The pixels a `Text` at `(x, y)` can touch.
+    fn text_bounds(&self, x: i32, y: i32, scale: i32, s: &str) -> Rect;
 }
 
 /// A point in sixteenths of a pixel.
 pub type Pt = (i32, i32);
+
+/// Points, radii and widths (all in sixteenths of a pixel) are limited to this many before they are drawn or measured: about 8 million pixels, far past any
+/// screen, and small enough that the arithmetic of drawing a line or a polygon cannot overflow. Renderers and [`CommandList::damage`] apply the same limit, so
+/// what is measured is what is drawn.
+pub const POINT_LIMIT: i32 = 1 << 27;
+
+/// A point inside [`POINT_LIMIT`].
+pub fn sane_pt(p: Pt) -> Pt {
+    (
+        p.0.clamp(-POINT_LIMIT, POINT_LIMIT),
+        p.1.clamp(-POINT_LIMIT, POINT_LIMIT),
+    )
+}
+
+/// A rectangle with both edges brought inside [`POINT_LIMIT`] pixels of the origin (as pixels, not sixteenths): what shows on any real canvas is unchanged,
+/// and the arithmetic of drawing it cannot overflow.
+pub fn sane_rect(r: Rect) -> Rect {
+    const L: i64 = POINT_LIMIT as i64;
+    if r.is_empty() {
+        return Rect::default();
+    }
+    let (x0, y0) = ((r.x as i64).clamp(-L, L), (r.y as i64).clamp(-L, L));
+    let (x1, y1) = (
+        (r.x as i64 + r.w as i64).clamp(-L, L),
+        (r.y as i64 + r.h as i64).clamp(-L, L),
+    );
+    Rect::new(x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32)
+}
+
+/// The most layers a shadow has and the most pixels of blur: more is brought down to this (each layer is a pass over the shadow's area, so an absurd count would
+/// be a way to stall the compositor).
+pub const MAX_BLUR: i32 = 64;
+
+/// A layer or blur count inside `0..=MAX_BLUR`.
+pub fn sane_blur(v: i32) -> i32 {
+    v.clamp(0, MAX_BLUR)
+}
+
+/// A coordinate or offset (in pixels) inside [`POINT_LIMIT`].
+pub fn sane_coord(v: i32) -> i32 {
+    v.clamp(-POINT_LIMIT, POINT_LIMIT)
+}
+
+/// A radius or width inside `0..=POINT_LIMIT`.
+pub fn sane_len(v: i32) -> i32 {
+    v.clamp(0, POINT_LIMIT)
+}
 
 /// A name for a block of pixels that the renderer's [`Images`] resolves (a window's buffer, an icon, a wallpaper).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -170,6 +267,35 @@ pub enum Cmd {
         color: u32,
         alpha: u32,
     },
+}
+
+/// What a shadow of `r` with `layers` layers (or pixels of blur) moved down by `offset_y` can touch: nothing for an empty rectangle.
+pub fn shadow_bounds(r: Rect, layers: i32, offset_y: i32) -> Rect {
+    let r = sane_rect(r);
+    if r.is_empty() {
+        return Rect::default();
+    }
+    Rect::new(r.x, r.y.saturating_add(sane_coord(offset_y)), r.w, r.h).inflate(sane_blur(layers))
+}
+
+/// The pixels around points given in sixteenths, grown by `pad` sixteenths and a pixel each way.
+fn bbox16(pts: &[Pt], pad: i32) -> Rect {
+    let Some(&(x0, y0)) = pts.first() else {
+        return Rect::default();
+    };
+    let (mut lx, mut ly, mut hx, mut hy) = (x0 as i64, y0 as i64, x0 as i64, y0 as i64);
+    for &p in pts {
+        let (x, y) = sane_pt(p);
+        lx = lx.min(x as i64);
+        hx = hx.max(x as i64);
+        ly = ly.min(y as i64);
+        hy = hy.max(y as i64);
+    }
+    let pad = pad as i64;
+    let (x, y) = ((lx - pad).div_euclid(16) - 1, (ly - pad).div_euclid(16) - 1);
+    let (r, b) = ((hx + pad).div_euclid(16) + 2, (hy + pad).div_euclid(16) + 2);
+    let c = |v: i64| v.clamp(i32::MIN as i64 / 2, i32::MAX as i64 / 2) as i32;
+    Rect::new(c(x), c(y), c(r - x), c(b - y))
 }
 
 /// Why a command was not recorded.
@@ -435,6 +561,66 @@ impl CommandList {
     }
     pub fn disc(&mut self, c: Pt, r: i32, color: u32, alpha: u32) -> Result<(), Full> {
         self.push(Cmd::Disc { c, r, color, alpha })
+    }
+
+    /// The rectangle each drawing command can change, in order (clip commands have none), with the list's own clips applied: a command inside a `PushClip` is
+    /// cut to it. Conservative: every pixel a command changes is inside its rectangle, and a rectangle may be bigger than what is changed (anti-aliased edges, the
+    /// reach of a glyph). Not applied: the canvas's own clip, the caller's to intersect with. A command that draws nothing (an empty rectangle, an unknown image)
+    /// has no entry, so the result may be shorter than the list.
+    pub fn damage(&self, images: &dyn Images, measure: &dyn Measure) -> Vec<Rect> {
+        let mut out = Vec::new();
+        let mut clips: Vec<Rect> = Vec::new();
+        let unbounded = Rect::new(i32::MIN / 2, i32::MIN / 2, i32::MAX, i32::MAX);
+        for &cmd in &self.cmds {
+            let clip = clips.last().copied().unwrap_or(unbounded);
+            let r = match cmd {
+                Cmd::PushClip(r) => {
+                    clips.push(clip.intersect(&r));
+                    continue;
+                }
+                Cmd::PopClip => {
+                    clips.pop();
+                    continue;
+                }
+                Cmd::Fill { r, .. }
+                | Cmd::FillBlend { r, .. }
+                | Cmd::GradientV { r, .. }
+                | Cmd::FillRound { r, .. } => sane_rect(r),
+                // (a shadow of an empty rectangle is nothing: the canvas would grow it into a blob by its layers)
+                Cmd::Shadow {
+                    r,
+                    layers,
+                    offset_y,
+                    ..
+                } => shadow_bounds(r, layers, offset_y),
+                Cmd::ShadowColor {
+                    r, blur, offset_y, ..
+                } => shadow_bounds(r, blur, offset_y),
+                Cmd::Blit { image, x, y } => match images.image(image) {
+                    Some(im) => Rect::new(sane_coord(x), sane_coord(y), im.w.min(im.stride), im.h),
+                    None => continue,
+                },
+                Cmd::BlitScaled { image, dst, .. } => match images.image(image) {
+                    Some(_) => sane_rect(dst),
+                    None => continue,
+                },
+                Cmd::Text {
+                    x, y, scale, text, ..
+                } => measure.text_bounds(x, y, scale, self.text_of(text)),
+                Cmd::Label {
+                    x, y, face, text, ..
+                } => measure.label_bounds(face, x, y, self.text_of(text)),
+                // anti-aliased edges reach a pixel past the points: one more than that for safety
+                Cmd::Poly { pts, .. } => bbox16(self.points_of(pts), 0),
+                Cmd::Line { a, b, width, .. } => bbox16(&[a, b], sane_len(width) / 2 + 16),
+                Cmd::Disc { c, r, .. } => bbox16(&[c], sane_len(r) + 16),
+            };
+            let r = r.intersect(&clip);
+            if !r.is_empty() {
+                out.push(r);
+            }
+        }
+        out
     }
 
     /// The text a list holds, for a renderer that wants to copy it (a wire form, a GPU glyph run).

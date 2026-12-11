@@ -205,3 +205,240 @@ fn every_face_round_trips() {
         assert_eq!(face_id(face(id)), Some(id));
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// damage: every pixel a command changes is inside the rectangles it reports
+// ---------------------------------------------------------------------------------------------------------------
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) as u32
+    }
+    fn range(&mut self, lo: i32, hi: i32) -> i32 {
+        lo + (self.next() % (hi - lo + 1) as u32) as i32
+    }
+    /// Mostly on the canvas, sometimes beside it, sometimes absurd.
+    fn coord(&mut self, span: i32) -> i32 {
+        match self.next() % 20 {
+            0 => i32::MIN + self.range(0, 1000),
+            1 => i32::MAX - self.range(0, 1000),
+            2..=4 => self.range(-3 * span, 4 * span),
+            _ => self.range(-8, span + 8),
+        }
+    }
+    fn size(&mut self, span: i32) -> i32 {
+        match self.next() % 20 {
+            0 => i32::MAX,
+            1 => -self.range(0, 20),
+            _ => self.range(0, span),
+        }
+    }
+    fn color(&mut self) -> u32 {
+        self.next() & 0xFF_FFFF
+    }
+    fn alpha(&mut self) -> u32 {
+        if self.next().is_multiple_of(4) {
+            255
+        } else {
+            self.range(0, 300) as u32
+        }
+    }
+}
+
+const FACES: [FaceId; 6] = [
+    FaceId::Caption,
+    FaceId::Body,
+    FaceId::Title,
+    FaceId::Large,
+    FaceId::Display,
+    FaceId::Mono,
+];
+const WORDS: [&str; 6] = [
+    "",
+    "i",
+    "Hello, world",
+    "WWWWWWWW",
+    "gjpqy_ ÿ€ ",
+    "Settings and more",
+];
+
+fn random_command(r: &mut Rng, l: &mut CommandList) {
+    let (cw, ch) = (W, H);
+    let rect = |r: &mut Rng| dr(r.coord(cw), r.coord(ch), r.size(cw), r.size(ch));
+    let pt = |r: &mut Rng| {
+        (
+            (r.coord(cw) / 2)
+                .saturating_mul(16)
+                .saturating_add(r.range(0, 15)),
+            (r.coord(ch) / 2)
+                .saturating_mul(16)
+                .saturating_add(r.range(0, 15)),
+        )
+    };
+    let _ = match r.next() % 14 {
+        0 => l.fill(rect(r), r.color()),
+        1 => l.fill_blend(rect(r), r.color(), r.alpha()),
+        2 => l.gradient_v(rect(r), r.color(), r.color()),
+        3 => {
+            let (q, rad) = (rect(r), r.range(-3, 40));
+            l.fill_round(q, rad, r.color(), r.alpha())
+        }
+        4 => {
+            let (q, rad, n, s, off) = (
+                rect(r),
+                r.range(0, 12),
+                r.range(-2, 9),
+                r.alpha(),
+                r.range(-6, 12),
+            );
+            l.shadow(q, rad, n, s, off)
+        }
+        5 => {
+            let (q, rad, n, s, off, c) = (
+                rect(r),
+                r.range(0, 12),
+                r.range(-2, 9),
+                r.alpha(),
+                r.range(-6, 12),
+                r.color(),
+            );
+            l.shadow_color(q, rad, n, s, off, c)
+        }
+        6 => l.blit(ImageId(r.range(0, 2) as u32), r.coord(cw), r.coord(ch)),
+        7 => {
+            let (q, rad, a) = (rect(r), r.range(0, 12), r.alpha());
+            l.blit_scaled(ImageId(r.range(0, 2) as u32), q, rad, a)
+        }
+        8 => {
+            let (x, y, sc, c, a) = (
+                r.coord(cw),
+                r.coord(ch),
+                r.range(-1, 20),
+                r.color(),
+                r.alpha(),
+            );
+            l.text(x, y, sc, c, a, WORDS[r.next() as usize % WORDS.len()])
+        }
+        9 => {
+            let (x, y, c, a) = (r.coord(cw), r.coord(ch), r.color(), r.alpha());
+            l.label(
+                x,
+                y,
+                FACES[r.next() as usize % FACES.len()],
+                c,
+                a,
+                WORDS[r.next() as usize % WORDS.len()],
+            )
+        }
+        10 => {
+            let n = r.range(0, 7) as usize;
+            let pts: Vec<_> = (0..n).map(|_| pt(r)).collect();
+            l.poly(&pts, r.color(), r.alpha())
+        }
+        11 => {
+            let (a, b, w, c, al) = (pt(r), pt(r), r.range(-16, 16 * 12), r.color(), r.alpha());
+            l.line(a, b, w, c, al)
+        }
+        12 => {
+            let (c, rad, col, a) = (pt(r), r.range(-16, 16 * 30), r.color(), r.alpha());
+            l.disc(c, rad, col, a)
+        }
+        _ => {
+            if r.next().is_multiple_of(2) {
+                let q = rect(r);
+                l.push_clip(q)
+            } else {
+                l.pop_clip()
+            }
+        }
+    };
+}
+
+#[test]
+fn every_changed_pixel_is_inside_the_reported_damage() {
+    let img = pattern();
+    let mut r = Rng(0x5eed);
+    let mut checked = 0;
+    let mut changed_total = 0;
+    for round in 0..3000 {
+        let mut l = CommandList::new();
+        let n = if round % 3 == 0 { 1 } else { r.range(2, 8) };
+        for _ in 0..n {
+            random_command(&mut r, &mut l);
+        }
+        // a canvas of noise, so that a pixel drawn the colour it already was cannot hide a missing rectangle: each run is compared with a run on another noise
+        let noise = |seed: u32| -> Vec<u32> {
+            (0..W * H)
+                .map(|i| (i as u32 ^ seed).wrapping_mul(2654435761) >> 8 & 0xFF_FFFF)
+                .collect()
+        };
+        let (mut a, mut b) = (noise(1), noise(0x9E3779B9));
+        let (a0, b0) = (a.clone(), b.clone());
+        render(&l, &img, &mut Canvas::new(&mut a, W, H, W));
+        render(&l, &img, &mut Canvas::new(&mut b, W, H, W));
+        let rects = l.damage(&img, &SoftMeasure);
+        for y in 0..H {
+            for x in 0..W {
+                let i = (y * W + x) as usize;
+                if a[i] != a0[i] || b[i] != b0[i] {
+                    changed_total += 1;
+                    assert!(rects.iter().any(|q| q.contains(x, y)), "round {round}: pixel ({x},{y}) changed but is in no rectangle; commands {:?}", l.commands());
+                }
+            }
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 3000);
+    assert!(
+        changed_total > 100_000,
+        "the commands drew almost nothing ({changed_total} pixels): the test proves little"
+    );
+}
+
+#[test]
+fn damage_is_tight_enough_to_be_useful() {
+    // a small label, a small fill and a small disc on a big canvas report small rectangles
+    let mut l = CommandList::new();
+    l.label(10, 10, FaceId::Body, 0xFFFFFF, 255, "Hi").unwrap();
+    l.fill(dr(30, 30, 5, 5), 1).unwrap();
+    l.disc((16 * 50, 16 * 20), 16 * 3, 1, 255).unwrap();
+    let d = l.damage(&NoImages, &SoftMeasure);
+    assert_eq!(d.len(), 3);
+    for q in &d {
+        assert!(q.w < 40 && q.h < 40, "{q:?}");
+    }
+}
+
+#[test]
+fn absurd_shadow_counts_are_brought_down_and_empty_shadows_draw_nothing() {
+    let mut l = CommandList::new();
+    l.shadow(dr(10, 10, 20, 20), 4, i32::MAX, 200, 0).unwrap(); // would be two billion layers
+    l.shadow_color(dr(10, 10, 20, 20), 4, i32::MAX, 200, 0, 0x102030)
+        .unwrap();
+    let mut px = background();
+    render(&l, &NoImages, &mut Canvas::new(&mut px, W, H, W)); // finishes
+    assert_ne!(px, background());
+    let mut l = CommandList::new();
+    l.shadow(dr(10, 10, 0, 20), 4, 5, 200, 0).unwrap();
+    l.shadow_color(dr(10, 10, -4, 20), 4, 5, 200, 0, 0).unwrap();
+    let mut px = background();
+    render(&l, &NoImages, &mut Canvas::new(&mut px, W, H, W));
+    assert_eq!(px, background());
+    assert!(l.damage(&NoImages, &SoftMeasure).is_empty());
+}
+
+#[test]
+fn a_rectangle_wider_than_the_limit_still_covers_the_canvas() {
+    // edges are clamped, not sizes: this one starts far left and ends far right, so it covers every pixel
+    let mut l = CommandList::new();
+    l.fill(dr(i32::MIN / 2, -5, i32::MAX, 1000), 0xABCDEF)
+        .unwrap();
+    let mut px = background();
+    render(&l, &NoImages, &mut Canvas::new(&mut px, W, H, W));
+    assert!(px.iter().all(|&p| p == 0xABCDEF));
+    assert_eq!(l.damage(&NoImages, &SoftMeasure).len(), 1);
+}
