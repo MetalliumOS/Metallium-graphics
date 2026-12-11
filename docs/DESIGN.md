@@ -20,7 +20,7 @@ Decided 2026-12-11: **a 2D stack first.** Software rendering, no GPU needed, run
 
 ## Order of work
 1. `metallium-swapchain` (done): the double-buffer bookkeeping, tested on the host.
-2. Eclipse uses it (`flip_frame` shrinks to buffer calls and the driver call). Verified by the existing flip test and the desktop on the phone and in QEMU.
+2. (done 2026-12-11) Eclipse uses it: `flip_frame` is buffer calls and the driver call; Eclipse's own `flip.rs` is gone and its tests live here. Verified on the phone (desktop with the greeter, settings and files programs, touch, no refusal from the driver); not run in QEMU.
 3. `metallium-surface`: buffer description (size, stride, format), a `Present` trait with the three present paths (flush, flip, async with fence) so the compositor does not hold the protocol details; the greeter and the console use it too.
 4. Measure the canvas on the phone (the display driver's timing build already prints copy and kick times) and on QEMU; fix what shows up first. Possibly SIMD (`core::arch` NEON) behind a safe wrapper in this repository, which is where `unsafe` would have to be allowed (the workspace forbids it now).
 5. The command list (item 5 above) and a renderer for it.
