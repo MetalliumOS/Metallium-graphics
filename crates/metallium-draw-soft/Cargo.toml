@@ -1,0 +1,13 @@
+[package]
+name = "metallium-draw-soft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Executes a metallium-draw command list on a metallium-gfx canvas (the software renderer)"
+
+[dependencies]
+metallium-draw = { path = "../metallium-draw" }
+metallium-gfx = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "d6a78df" }
+
+[lints]
+workspace = true

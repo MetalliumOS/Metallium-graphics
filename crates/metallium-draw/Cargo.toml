@@ -1,0 +1,9 @@
+[package]
+name = "metallium-draw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Drawing as data: a list of commands (fill, blend, rounded fill, gradient, shadow, blit, text, polygon, line, disc, clip) that a software renderer executes now and a GPU path could execute later. No drawing and no system calls here: only the description"
+
+[lints]
+workspace = true
