@@ -1,0 +1,12 @@
+[package]
+name = "metallium-surface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Describing a pixel buffer, and presenting frames of it to the display driver by whichever of the driver's paths there is (flush, asynchronous flush with a fence, flip between two buffers). No system calls of its own: host-tested"
+
+[dependencies]
+metallium-swapchain = { path = "../metallium-swapchain" }
+
+[lints]
+workspace = true
