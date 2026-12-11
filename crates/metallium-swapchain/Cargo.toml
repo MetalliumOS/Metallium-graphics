@@ -1,0 +1,9 @@
+[package]
+name = "metallium-swapchain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Presenting frames with damage: which buffer to draw in, what to copy into it first, what to send the display driver, and what to do when the driver was restarted. No system calls: host-tested"
+
+[lints]
+workspace = true

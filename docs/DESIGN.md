@@ -1,0 +1,37 @@
+# The graphics stack: design
+
+Decided 2026-12-11: **a 2D stack first.** Software rendering, no GPU needed, running on QEMU, the ROCK 3C and the phone as they are today, with an interface that a GPU path can sit behind later. 3D (a software rasteriser, then virtio-gpu 3D and the boards' own GPUs) is a later decision, taken when this layer is done.
+
+## What there is
+| Layer | Where | Notes |
+|---|---|---|
+| Display drivers | `Metallium-kernel/user/src/gpu.rs`, `Metallium-os-rock3c`, `Metallium-fajita` | one framebuffer per tty plus a second one for tty 0; `GPU_FLUSH2`, `GPU_FLIP`, fences, async present (`proto::gpu`) |
+| 2D canvas, regions, fonts | `Metallium-kernel/libs/metallium-gfx` | software, `no_std`, no `unsafe`, every primitive clipped |
+| Presenting | Eclipse (`flip.rs`, `flip_frame`) | this repository's first crate extracts the logic |
+| Toolkit | `Eclipse-ui` | widgets, theme, animation |
+| Compositor, window manager | `Eclipse-shell` | |
+
+## What the stack is for
+1. **One way to present a frame** whatever the board: the compositor and the greeter ask a `Surface` to be shown and do not know whether it is a flip, a copy, a fence or a bounce through the host.
+2. **Damage as a first-class thing**: a frame says what it changed, and everything below sends only that (this is what `metallium-swapchain` already does for two buffers).
+3. **A pixel-format and buffer description** shared by the drivers, the compositor and programs (`Xrgb8888` now; the phone's panel takes 24-bit, which its driver converts).
+4. **Software drawing that is fast enough on a phone**: the canvas is the part every program uses, so its hot paths (fills, blits, blends, text) are the ones to measure on the real boards.
+5. **A command interface a GPU can sit behind**: drawing as a list of commands (fill, blit, blend, glyph run) that the software renderer executes now, and a GPU path could execute later without the callers changing.
+
+## Order of work
+1. `metallium-swapchain` (done): the double-buffer bookkeeping, tested on the host.
+2. Eclipse uses it (`flip_frame` shrinks to buffer calls and the driver call). Verified by the existing flip test and the desktop on the phone and in QEMU.
+3. `metallium-surface`: buffer description (size, stride, format), a `Present` trait with the three present paths (flush, flip, async with fence) so the compositor does not hold the protocol details; the greeter and the console use it too.
+4. Measure the canvas on the phone (the display driver's timing build already prints copy and kick times) and on QEMU; fix what shows up first. Possibly SIMD (`core::arch` NEON) behind a safe wrapper in this repository, which is where `unsafe` would have to be allowed (the workspace forbids it now).
+5. The command list (item 5 above) and a renderer for it.
+6. Migration of `metallium-gfx` here, if wanted (below).
+
+## Migration
+`metallium-gfx` is a dependency of Eclipse, the greeter, the toolkit and the kernel's user image, each by git revision of Metallium-kernel, and the build scripts of the boards patch its path. Moving it changes all of those. It moves when step 4 or 5 needs to change it substantially, in one step with all of them updated; until then this repository depends on it by revision where it needs it, and does not copy it.
+
+## Not in the first version
+3D, GPU command submission, a font rasteriser with outlines (the toolkit has its typeface), colour management, and anything that needs a kernel change.
+
+## Decisions to take later
+* Whether `unsafe` is allowed here for SIMD and for turning a mapped buffer into a slice (today callers do that and pass slices).
+* When 3D comes (a software Vulkan-like API, or virtio-gpu 3D).
