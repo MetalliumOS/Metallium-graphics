@@ -1,6 +1,6 @@
 use super::*;
 use alloc::vec;
-use metallium_draw::{FaceId, ImageId, ImageRef, NoImages, Rect as DRect};
+use metallium_draw::{FaceId, Frame, ImageId, ImageRef, NoImages, Rect as DRect};
 
 const W: i32 = 64;
 const H: i32 = 48;
@@ -441,4 +441,159 @@ fn a_rectangle_wider_than_the_limit_still_covers_the_canvas() {
     render(&l, &NoImages, &mut Canvas::new(&mut px, W, H, W));
     assert!(px.iter().all(|&p| p == 0xABCDEF));
     assert_eq!(l.damage(&NoImages, &SoftMeasure).len(), 1);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// frame diff: every pixel that differs between two frames is inside the rectangles the diff gives
+// ---------------------------------------------------------------------------------------------------------------
+fn list_of(seeds: &[u64]) -> CommandList {
+    let mut l = CommandList::new();
+    for &s in seeds {
+        random_command(&mut Rng(s), &mut l);
+    }
+    l
+}
+
+fn noise_canvas() -> Vec<u32> {
+    (0..W * H)
+        .map(|i| (i as u32 ^ 7).wrapping_mul(2654435761) >> 8 & 0xFF_FFFF)
+        .collect()
+}
+
+fn other_pattern() -> One {
+    let mut p = pattern();
+    for (i, px) in p.px.iter_mut().enumerate() {
+        *px = px.wrapping_add(i as u32 * 977) & 0xFF_FFFF;
+    }
+    p
+}
+
+#[test]
+fn every_pixel_that_differs_between_frames_is_inside_the_diff() {
+    let (img_a, img_b) = (pattern(), other_pattern());
+    let mut r = Rng(0xd1ff);
+    let mut differing = 0usize;
+    let mut empty_diffs = 0;
+    for round in 0..4000 {
+        let n = r.range(1, 9) as usize;
+        let a: Vec<u64> = (0..n)
+            .map(|_| r.next() as u64 | (r.next() as u64) << 32)
+            .collect();
+        let mut b = a.clone();
+        for _ in 0..r.range(0, 3) {
+            let fresh = r.next() as u64 | (r.next() as u64) << 32;
+            match r.next() % 3 {
+                0 if !b.is_empty() => {
+                    let i = r.next() as usize % b.len();
+                    b[i] = fresh;
+                }
+                1 => {
+                    let i = r.next() as usize % (b.len() + 1);
+                    b.insert(i, fresh);
+                }
+                _ if !b.is_empty() => {
+                    let i = r.next() as usize % b.len();
+                    b.remove(i);
+                }
+                _ => {}
+            }
+        }
+        let (la, lb) = (list_of(&a), list_of(&b));
+        // half the rounds also change the pixels of the images (the same ids): a blit is then different without its command being different
+        let new_images: &One = if round % 2 == 0 { &img_a } else { &img_b };
+        let (fa, fb) = (
+            Frame::new(la.clone(), &img_a, &SoftMeasure),
+            Frame::new(lb.clone(), new_images, &SoftMeasure),
+        );
+        let diff = fa.diff(&fb);
+        let (mut pa, mut pb) = (noise_canvas(), noise_canvas());
+        render(&la, &img_a, &mut Canvas::new(&mut pa, W, H, W));
+        render(&lb, new_images, &mut Canvas::new(&mut pb, W, H, W));
+        if diff.is_empty() {
+            empty_diffs += 1;
+        }
+        for y in 0..H {
+            for x in 0..W {
+                let i = (y * W + x) as usize;
+                if pa[i] != pb[i] {
+                    differing += 1;
+                    assert!(diff.iter().any(|q| q.contains(x, y)), "round {round}: pixel ({x},{y}) differs but is in no rectangle of the diff\\nold {:?}\\nnew {:?}", la.commands(), lb.commands());
+                }
+            }
+        }
+    }
+    assert!(
+        differing > 50_000,
+        "the frames differed in only {differing} pixels: the test proves little"
+    );
+    assert!(
+        empty_diffs > 100,
+        "no round had an empty diff ({empty_diffs}): the shared parts are not being left out"
+    );
+}
+
+#[test]
+fn the_diff_of_a_small_change_is_small() {
+    let (img, one) = (pattern(), pattern());
+    let _ = &one;
+    let build = |color: u32| {
+        let mut l = CommandList::new();
+        l.fill(dr(0, 0, W, H), 0x101010).unwrap();
+        l.fill(dr(5, 5, 20, 10), 0x202020).unwrap();
+        l.fill(dr(40, 30, 10, 8), color).unwrap();
+        l.label(5, 20, FaceId::Body, 0xFFFFFF, 255, "Static")
+            .unwrap();
+        l.fill(dr(0, H - 4, W, 4), 0x303030).unwrap();
+        Frame::new(l, &img, &SoftMeasure)
+    };
+    let (a, b) = (build(0x112233), build(0x445566));
+    assert_eq!(
+        a.diff(&a),
+        Vec::<DRect>::new(),
+        "the same frame twice: nothing to draw"
+    );
+    assert_eq!(
+        a.diff(&b),
+        [dr(40, 30, 10, 8), dr(40, 30, 10, 8)],
+        "one fill changed: its own rectangle (old and new)"
+    );
+}
+
+#[test]
+fn clip_changes_make_everything_after_them_count() {
+    let img = pattern();
+    let frame = |clip: i32| {
+        let mut l = CommandList::new();
+        l.fill(dr(0, 44, 3, 3), 1).unwrap(); // shared, and nothing else touches it
+        l.push_clip(dr(0, 0, clip, clip)).unwrap();
+        l.fill(dr(0, 0, 60, 40), 2).unwrap();
+        l.pop_clip().unwrap();
+        l.fill(dr(50, 40, 10, 6), 3).unwrap(); // identical in both, but after a clip that differs
+        Frame::new(l, &img, &SoftMeasure)
+    };
+    let d = frame(20).diff(&frame(30));
+    assert!(d.iter().any(|q| q.contains(55, 43)), "{d:?}");
+    assert!(d.iter().any(|q| q.contains(25, 25)));
+    assert!(
+        !d.iter().any(|q| q.contains(1, 45)),
+        "the first fill is shared and was left out"
+    );
+}
+
+#[test]
+fn a_blit_is_always_in_the_diff() {
+    let img = pattern();
+    let build = || {
+        let mut l = CommandList::new();
+        l.fill(dr(0, 0, W, H), 1).unwrap();
+        l.blit(ImageId(1), 10, 10).unwrap();
+        Frame::new(l, &img, &SoftMeasure)
+    };
+    let (a, b) = (build(), build());
+    let d = a.diff(&b);
+    assert!(
+        d.iter().any(|q| q.contains(12, 12)),
+        "the image may have changed: {d:?}"
+    );
+    assert!(!d.iter().any(|q| q.contains(0, 0)));
 }

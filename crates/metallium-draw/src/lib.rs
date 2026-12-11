@@ -84,10 +84,14 @@ pub trait Measure {
 /// A point in sixteenths of a pixel.
 pub type Pt = (i32, i32);
 
-/// Points, radii and widths (all in sixteenths of a pixel) are limited to this many before they are drawn or measured: about 8 million pixels, far past any
-/// screen, and small enough that the arithmetic of drawing a line or a polygon cannot overflow. Renderers and [`CommandList::damage`] apply the same limit, so
+/// The largest canvas, in pixels along a side, that a list is drawn on as it says: coordinates, rectangle edges and offsets are brought inside this many pixels of the
+/// origin before they are drawn or measured (4 times the widest screen there is). `metallium-gfx` multiplies positions by 256 and 16 here and there, so
+/// numbers near the limits of `i32` overflow; at this size they cannot.
+pub const RECT_LIMIT: i32 = 1 << 15;
+
+/// Points (in sixteenths of a pixel), radii and widths are limited to [`RECT_LIMIT`] pixels' worth. Renderers and [`CommandList::damage`] apply the same limits, so
 /// what is measured is what is drawn.
-pub const POINT_LIMIT: i32 = 1 << 27;
+pub const POINT_LIMIT: i32 = RECT_LIMIT * 16;
 
 /// A point inside [`POINT_LIMIT`].
 pub fn sane_pt(p: Pt) -> Pt {
@@ -97,10 +101,10 @@ pub fn sane_pt(p: Pt) -> Pt {
     )
 }
 
-/// A rectangle with both edges brought inside [`POINT_LIMIT`] pixels of the origin (as pixels, not sixteenths): what shows on any real canvas is unchanged,
+/// A rectangle with both edges brought inside [`RECT_LIMIT`] pixels of the origin: what shows on any real canvas is unchanged,
 /// and the arithmetic of drawing it cannot overflow.
 pub fn sane_rect(r: Rect) -> Rect {
-    const L: i64 = POINT_LIMIT as i64;
+    const L: i64 = RECT_LIMIT as i64;
     if r.is_empty() {
         return Rect::default();
     }
@@ -121,9 +125,9 @@ pub fn sane_blur(v: i32) -> i32 {
     v.clamp(0, MAX_BLUR)
 }
 
-/// A coordinate or offset (in pixels) inside [`POINT_LIMIT`].
+/// A coordinate or offset (in pixels) inside [`RECT_LIMIT`].
 pub fn sane_coord(v: i32) -> i32 {
-    v.clamp(-POINT_LIMIT, POINT_LIMIT)
+    v.clamp(-RECT_LIMIT, RECT_LIMIT)
 }
 
 /// A radius or width inside `0..=POINT_LIMIT`.
@@ -296,6 +300,64 @@ fn bbox16(pts: &[Pt], pad: i32) -> Rect {
     let (r, b) = ((hx + pad).div_euclid(16) + 2, (hy + pad).div_euclid(16) + 2);
     let c = |v: i64| v.clamp(i32::MIN as i64 / 2, i32::MAX as i64 / 2) as i32;
     Rect::new(c(x), c(y), c(r - x), c(b - y))
+}
+
+/// A list with the rectangle each of its commands can change, kept for the next frame to be compared with ([`Frame::diff`]).
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub list: CommandList,
+    rects: Vec<Rect>,
+}
+
+impl Frame {
+    /// A list and its damage rectangles, worked out now with the images and the text measures of now (they are not asked again later).
+    pub fn new(list: CommandList, images: &dyn Images, measure: &dyn Measure) -> Frame {
+        let rects = list.damage_per_command(images, measure);
+        Frame { list, rects }
+    }
+
+    fn reads_image(&self, i: usize) -> bool {
+        matches!(
+            self.list.commands().get(i),
+            Some(Cmd::Blit { .. } | Cmd::BlitScaled { .. })
+        )
+    }
+
+    fn is_clip(&self, i: usize) -> bool {
+        matches!(
+            self.list.commands().get(i),
+            Some(Cmd::PushClip(_) | Cmd::PopClip)
+        )
+    }
+
+    /// The rectangles to draw again when the screen shows `self` (the older frame) and `newer` is to be shown: everything that can look different. Conservative:
+    /// * commands the two frames share from the start, and from the end, draw the same pixels (every command works on one pixel at a time) and are left out;
+    /// * the commands between (in either frame) are included, each with the rectangle it had in its own frame, so what a command used to cover and no longer does is
+    ///   covered too;
+    /// * a command that reads an image is never taken as unchanged, as the image's pixels may have changed under the same id;
+    /// * clip commands in the part that differs change what the commands after them do, so then everything from the first difference on is included.
+    pub fn diff(&self, newer: &Frame) -> Vec<Rect> {
+        let (n_old, n_new) = (self.list.len(), newer.list.len());
+        let same =
+            |i: usize, j: usize| !self.reads_image(i) && self.list.same_command(i, &newer.list, j);
+        let mut p = 0;
+        while p < n_old.min(n_new) && same(p, p) {
+            p += 1;
+        }
+        let mut s = 0;
+        while s < n_old.min(n_new) - p && same(n_old - 1 - s, n_new - 1 - s) {
+            s += 1;
+        }
+        let clips =
+            (p..n_old - s).any(|i| self.is_clip(i)) || (p..n_new - s).any(|j| newer.is_clip(j));
+        if clips {
+            s = 0;
+        }
+        let mut out: Vec<Rect> = Vec::new();
+        out.extend(self.rects[p..n_old - s].iter().filter(|r| !r.is_empty()));
+        out.extend(newer.rects[p..n_new - s].iter().filter(|r| !r.is_empty()));
+        out
+    }
 }
 
 /// Why a command was not recorded.
@@ -568,7 +630,15 @@ impl CommandList {
     /// reach of a glyph). Not applied: the canvas's own clip, the caller's to intersect with. A command that draws nothing (an empty rectangle, an unknown image)
     /// has no entry, so the result may be shorter than the list.
     pub fn damage(&self, images: &dyn Images, measure: &dyn Measure) -> Vec<Rect> {
-        let mut out = Vec::new();
+        self.damage_per_command(images, measure)
+            .into_iter()
+            .filter(|r| !r.is_empty())
+            .collect()
+    }
+
+    /// [`damage`](Self::damage) with an entry for every command (an empty rectangle for those that draw nothing, so entry `i` belongs to command `i`).
+    pub fn damage_per_command(&self, images: &dyn Images, measure: &dyn Measure) -> Vec<Rect> {
+        let mut out = Vec::with_capacity(self.cmds.len());
         let mut clips: Vec<Rect> = Vec::new();
         let unbounded = Rect::new(i32::MIN / 2, i32::MIN / 2, i32::MAX, i32::MAX);
         for &cmd in &self.cmds {
@@ -576,10 +646,12 @@ impl CommandList {
             let r = match cmd {
                 Cmd::PushClip(r) => {
                     clips.push(clip.intersect(&r));
+                    out.push(Rect::default());
                     continue;
                 }
                 Cmd::PopClip => {
                     clips.pop();
+                    out.push(Rect::default());
                     continue;
                 }
                 Cmd::Fill { r, .. }
@@ -598,11 +670,17 @@ impl CommandList {
                 } => shadow_bounds(r, blur, offset_y),
                 Cmd::Blit { image, x, y } => match images.image(image) {
                     Some(im) => Rect::new(sane_coord(x), sane_coord(y), im.w.min(im.stride), im.h),
-                    None => continue,
+                    None => {
+                        out.push(Rect::default());
+                        continue;
+                    }
                 },
                 Cmd::BlitScaled { image, dst, .. } => match images.image(image) {
                     Some(_) => sane_rect(dst),
-                    None => continue,
+                    None => {
+                        out.push(Rect::default());
+                        continue;
+                    }
                 },
                 Cmd::Text {
                     x, y, scale, text, ..
@@ -615,12 +693,80 @@ impl CommandList {
                 Cmd::Line { a, b, width, .. } => bbox16(&[a, b], sane_len(width) / 2 + 16),
                 Cmd::Disc { c, r, .. } => bbox16(&[c], sane_len(r) + 16),
             };
-            let r = r.intersect(&clip);
-            if !r.is_empty() {
-                out.push(r);
-            }
+            out.push(r.intersect(&clip));
         }
         out
+    }
+
+    /// Whether both lists hold the same commands in the same order (text and points compared by content).
+    pub fn same_commands(&self, other: &CommandList) -> bool {
+        self.len() == other.len() && (0..self.len()).all(|i| self.same_command(i, other, i))
+    }
+
+    /// Whether command `i` of this list and command `j` of `other` are the same command (text and points compared by content, not by where each list keeps them).
+    pub fn same_command(&self, i: usize, other: &CommandList, j: usize) -> bool {
+        let (Some(&a), Some(&b)) = (self.cmds.get(i), other.cmds.get(j)) else {
+            return false;
+        };
+        match (a, b) {
+            (
+                Cmd::Text {
+                    text: t1,
+                    x: x1,
+                    y: y1,
+                    scale: s1,
+                    color: c1,
+                    alpha: a1,
+                },
+                Cmd::Text {
+                    text: t2,
+                    x: x2,
+                    y: y2,
+                    scale: s2,
+                    color: c2,
+                    alpha: a2,
+                },
+            ) => {
+                (x1, y1, s1, c1, a1) == (x2, y2, s2, c2, a2)
+                    && self.text_of(t1) == other.text_of(t2)
+            }
+            (
+                Cmd::Label {
+                    text: t1,
+                    x: x1,
+                    y: y1,
+                    face: f1,
+                    color: c1,
+                    alpha: a1,
+                },
+                Cmd::Label {
+                    text: t2,
+                    x: x2,
+                    y: y2,
+                    face: f2,
+                    color: c2,
+                    alpha: a2,
+                },
+            ) => {
+                (x1, y1, f1, c1, a1) == (x2, y2, f2, c2, a2)
+                    && self.text_of(t1) == other.text_of(t2)
+            }
+            (
+                Cmd::Poly {
+                    pts: p1,
+                    color: c1,
+                    alpha: a1,
+                },
+                Cmd::Poly {
+                    pts: p2,
+                    color: c2,
+                    alpha: a2,
+                },
+            ) => (c1, a1) == (c2, a2) && self.points_of(p1) == other.points_of(p2),
+            (a, b) => {
+                !matches!(a, Cmd::Text { .. } | Cmd::Label { .. } | Cmd::Poly { .. }) && a == b
+            }
+        }
     }
 
     /// The text a list holds, for a renderer that wants to copy it (a wire form, a GPU glyph run).
