@@ -81,6 +81,8 @@ pub trait Measure {
     fn label_bounds(&self, face: FaceId, x: i32, y: i32, s: &str) -> Rect;
     /// The pixels a `Text` at `(x, y)` can touch.
     fn text_bounds(&self, x: i32, y: i32, scale: i32, s: &str) -> Rect;
+    /// The pixels a `Mono` at `(x, y)` can touch.
+    fn mono_bounds(&self, x: i32, y: i32, percent: i32, s: &str) -> Rect;
 }
 
 /// A point in sixteenths of a pixel.
@@ -254,6 +256,16 @@ pub enum Cmd {
         x: i32,
         y: i32,
         scale: i32,
+        color: u32,
+        alpha: u32,
+        text: Span,
+    },
+    /// Text in the monospace face at `percent` of its size (100 to 400), the top left of its first cell at `(x, y)`: every glyph is enlarged smoothly and the pen moves
+    /// by exactly one cell, so a line stays on the grid (a terminal's cells, a text file's columns). The string is `bytes[text]`, UTF-8.
+    Mono {
+        x: i32,
+        y: i32,
+        percent: i32,
         color: u32,
         alpha: u32,
         text: Span,
@@ -581,6 +593,35 @@ impl CommandList {
             },
         })
     }
+    pub fn mono(
+        &mut self,
+        x: i32,
+        y: i32,
+        percent: i32,
+        color: u32,
+        alpha: u32,
+        s: &str,
+    ) -> Result<(), Full> {
+        if self.cmds.len() >= self.max_commands {
+            return Err(Full::Commands);
+        }
+        if self.data_used() + s.len() > self.max_data {
+            return Err(Full::Data);
+        }
+        let start = self.bytes.len() as u32;
+        self.bytes.extend_from_slice(s.as_bytes());
+        self.push(Cmd::Mono {
+            x,
+            y,
+            percent,
+            color,
+            alpha,
+            text: Span {
+                start,
+                len: s.len() as u32,
+            },
+        })
+    }
     pub fn label(
         &mut self,
         x: i32,
@@ -701,6 +742,13 @@ impl CommandList {
                 Cmd::Text {
                     x, y, scale, text, ..
                 } => measure.text_bounds(x, y, scale, self.text_of(text)),
+                Cmd::Mono {
+                    x,
+                    y,
+                    percent,
+                    text,
+                    ..
+                } => measure.mono_bounds(x, y, percent, self.text_of(text)),
                 Cmd::Label {
                     x, y, face, text, ..
                 } => measure.label_bounds(face, x, y, self.text_of(text)),
@@ -747,6 +795,27 @@ impl CommandList {
                     && self.text_of(t1) == other.text_of(t2)
             }
             (
+                Cmd::Mono {
+                    text: t1,
+                    x: x1,
+                    y: y1,
+                    percent: s1,
+                    color: c1,
+                    alpha: a1,
+                },
+                Cmd::Mono {
+                    text: t2,
+                    x: x2,
+                    y: y2,
+                    percent: s2,
+                    color: c2,
+                    alpha: a2,
+                },
+            ) => {
+                (x1, y1, s1, c1, a1) == (x2, y2, s2, c2, a2)
+                    && self.text_of(t1) == other.text_of(t2)
+            }
+            (
                 Cmd::Label {
                     text: t1,
                     x: x1,
@@ -780,7 +849,10 @@ impl CommandList {
                 },
             ) => (c1, a1) == (c2, a2) && self.points_of(p1) == other.points_of(p2),
             (a, b) => {
-                !matches!(a, Cmd::Text { .. } | Cmd::Label { .. } | Cmd::Poly { .. }) && a == b
+                !matches!(
+                    a,
+                    Cmd::Text { .. } | Cmd::Mono { .. } | Cmd::Label { .. } | Cmd::Poly { .. }
+                ) && a == b
             }
         }
     }

@@ -280,7 +280,7 @@ fn random_command(r: &mut Rng, l: &mut CommandList) {
                 .saturating_add(r.range(0, 15)),
         )
     };
-    let _ = match r.next() % 14 {
+    let _ = match r.next() % 15 {
         0 => l.fill(rect(r), r.color()),
         1 => l.fill_blend(rect(r), r.color(), r.alpha()),
         2 => l.gradient_v(rect(r), r.color(), r.color()),
@@ -347,6 +347,16 @@ fn random_command(r: &mut Rng, l: &mut CommandList) {
         12 => {
             let (c, rad, col, a) = (pt(r), r.range(-16, 16 * 30), r.color(), r.alpha());
             l.disc(c, rad, col, a)
+        }
+        13 => {
+            let (x, y, pc, c, a) = (
+                r.coord(cw),
+                r.coord(ch),
+                r.range(-50, 500),
+                r.color(),
+                r.alpha(),
+            );
+            l.mono(x, y, pc, c, a, WORDS[r.next() as usize % WORDS.len()])
         }
         _ => {
             if r.next().is_multiple_of(2) {
@@ -734,8 +744,8 @@ fn a_message_that_claims_more_than_it_holds_costs_nothing() {
         Some(WireError::Tag(200))
     );
     assert_eq!(
-        wire::decode(&[1, 1, 0, 0, 0, 14], 10, 10).err(),
-        Some(WireError::Tag(14))
+        wire::decode(&[1, 1, 0, 0, 0, 15], 10, 10).err(),
+        Some(WireError::Tag(15))
     );
     let mut text = vec![wire::VERSION, 1, 0, 0, 0, 9];
     text.extend_from_slice(&[0; 12]); // x, y, scale
@@ -814,4 +824,90 @@ fn a_list_drawn_at_an_offset_is_the_same_picture_and_stays_in_its_clip() {
         checked += 1;
     }
     assert!(checked > 700);
+}
+
+#[test]
+fn monospace_text_is_what_the_direct_call_draws_and_stays_in_its_clip() {
+    let words = ["Hello, grid", "0123456789 abc", "\u{e9}t\u{e9} ~ {}", ""];
+    for (k, w) in words.iter().enumerate() {
+        for pc in [100, 125, 150, 190, 400, 1000, -3] {
+            let (x, y, a) = (3 + k as i32 * 2, 5 - k as i32, [255, 200, 90, 0][k]);
+            let mut l = CommandList::new();
+            l.mono(x, y, pc, 0xE0E0E0, a, w).unwrap();
+            let mut listed = noise_canvas();
+            render(&l, &NoImages, &mut Canvas::new(&mut listed, W, H, W));
+            let mut direct = noise_canvas();
+            mono_label(
+                &mut Canvas::new(&mut direct, W, H, W),
+                x,
+                y,
+                pc,
+                0xE0E0E0,
+                a,
+                w,
+            );
+            assert_eq!(listed, direct, "{w:?} at {pc}%");
+            // clipped: nothing outside the clip changes, and inside it the picture is the unclipped one
+            let clip = Rect::new(10, 8, 30, 20);
+            let mut c = noise_canvas();
+            {
+                let mut cv = Canvas::new(&mut c, W, H, W);
+                cv.set_clip(clip);
+                mono_label(&mut cv, x, y, pc, 0xE0E0E0, a, w);
+            }
+            let plain = noise_canvas();
+            for yy in 0..H {
+                for xx in 0..W {
+                    let i = (yy * W + xx) as usize;
+                    if clip.contains(xx, yy) {
+                        assert_eq!(
+                            c[i], direct[i],
+                            "({xx},{yy}) inside the clip, {w:?} at {pc}%"
+                        );
+                    } else {
+                        assert_eq!(c[i], plain[i], "({xx},{yy}) outside the clip");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn monospace_text_is_measured_where_it_is_drawn() {
+    // every pixel it changes is inside what the list says it can touch
+    for pc in [100, 125, 190, 400] {
+        let mut l = CommandList::new();
+        l.mono(7, 9, pc, 0xFFFFFF, 255, "Mg|j_ 12").unwrap();
+        let bounds = l.damage(&NoImages, &SoftMeasure)[0];
+        let mut after = noise_canvas();
+        render(&l, &NoImages, &mut Canvas::new(&mut after, W, H, W));
+        let before = noise_canvas();
+        let mut changed = 0;
+        for yy in 0..H {
+            for xx in 0..W {
+                if after[(yy * W + xx) as usize] != before[(yy * W + xx) as usize] {
+                    changed += 1;
+                    assert!(
+                        bounds.contains(xx, yy),
+                        "({xx},{yy}) changed outside {bounds:?} at {pc}%"
+                    );
+                }
+            }
+        }
+        assert!(changed > 20, "something was drawn at {pc}%");
+    }
+}
+
+#[test]
+fn a_very_long_monospace_line_costs_what_is_on_the_canvas() {
+    // 200 000 glyphs, almost all far to the right of a 64-pixel canvas: culled, so this is quick
+    let long: alloc::string::String = core::iter::repeat_n('m', 200_000).collect();
+    let mut l = CommandList::new();
+    l.mono(-30, 4, 190, 0xFFFFFF, 255, &long).unwrap();
+    let mut px = noise_canvas();
+    let st = render(&l, &NoImages, &mut Canvas::new(&mut px, W, H, W));
+    assert_eq!(st.drawn, 1);
+    let bytes = wire::encode(&l).unwrap();
+    assert_eq!(wire::decode(&bytes, 100, 1 << 20).unwrap().len(), 1);
 }

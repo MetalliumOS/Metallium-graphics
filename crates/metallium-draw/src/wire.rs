@@ -48,6 +48,7 @@ const T_LABEL: u8 = 10;
 const T_POLY: u8 = 11;
 const T_LINE: u8 = 12;
 const T_DISC: u8 = 13;
+const T_MONO: u8 = 14;
 
 fn face_byte(f: FaceId) -> u8 {
     match f {
@@ -182,6 +183,24 @@ pub fn encode(list: &CommandList) -> Result<Vec<u8>, WireError> {
                 o.u(s.len() as u32);
                 o.0.extend_from_slice(s.as_bytes());
             }
+            Cmd::Mono {
+                x,
+                y,
+                percent,
+                color,
+                alpha,
+                text,
+            } => {
+                o.0.push(T_MONO);
+                o.i(x);
+                o.i(y);
+                o.i(percent);
+                o.u(color);
+                o.u(alpha);
+                let s = list.text_of(text);
+                o.u(s.len() as u32);
+                o.0.extend_from_slice(s.as_bytes());
+            }
             Cmd::Label {
                 x,
                 y,
@@ -295,6 +314,10 @@ pub fn decode(
             T_TEXT => {
                 let (x, y, scale, color, alpha) = (i.i()?, i.i()?, i.i()?, i.u()?, i.u()?);
                 l.text(x, y, scale, color, alpha, i.text()?)
+            }
+            T_MONO => {
+                let (x, y, percent, color, alpha) = (i.i()?, i.i()?, i.i()?, i.u()?, i.u()?);
+                l.mono(x, y, percent, color, alpha, i.text()?)
             }
             T_LABEL => {
                 let (x, y) = (i.i()?, i.i()?);

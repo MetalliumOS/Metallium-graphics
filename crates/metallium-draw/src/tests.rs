@@ -85,6 +85,9 @@ impl Measure for Fixed {
     fn text_bounds(&self, x: i32, y: i32, _: i32, s: &str) -> Rect {
         Rect::new(x, y, 6 * s.len() as i32, 9)
     }
+    fn mono_bounds(&self, x: i32, y: i32, _: i32, s: &str) -> Rect {
+        Rect::new(x, y, 8 * s.len() as i32, 16)
+    }
 }
 
 #[test]

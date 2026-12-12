@@ -68,16 +68,118 @@ impl Measure for SoftMeasure {
         r
     }
 
+    fn mono_bounds(&self, x: i32, y: i32, percent: i32, s: &str) -> DRect {
+        let (x, y) = (x.clamp(-FAR, FAR), y.clamp(-FAR, FAR));
+        let sc = percent.clamp(100, 400);
+        let face = &typeface::MONO;
+        let cell = mono_cell(sc).0 as i64;
+        let mut r = DRect::default();
+        let mut pen = x as i64 * 16;
+        for ch in s.chars() {
+            let Some(g) = face.glyph(ch).or_else(|| face.glyph('?')) else {
+                continue;
+            };
+            if g.w > 0 && g.h > 0 {
+                let gx = (((pen + 8) >> 4) + (g.bx as i64 * sc as i64).div_euclid(100)) as i32;
+                let gy = y + (g.by as i32 * sc).div_euclid(100);
+                let (dw, dh) = ((g.w as i32 * sc + 99) / 100, (g.h as i32 * sc + 99) / 100);
+                // (the smoothing reaches one pixel around the enlarged glyph)
+                r = r.union(&DRect::new(gx - 1, gy - 1, dw + 2, dh + 2));
+            }
+            pen += cell * 16;
+        }
+        r
+    }
+
     fn text_bounds(&self, x: i32, y: i32, scale: i32, s: &str) -> DRect {
         let scale = scale.clamp(1, 16);
+        // (brought inside first: `y + 8` below would overflow for a position at the end of the range)
+        let (x, y) = (x.clamp(-FAR, FAR), y.clamp(-FAR, FAR));
         if scale == 1 {
             return self.label_bounds(FaceId::Caption, x, y + 8 - typeface::CAPTION.ascent, s);
         }
-        let (x, y) = (x.clamp(-FAR, FAR), y.clamp(-FAR, FAR));
         let w =
             (s.len() as i64 * font::ADVANCE as i64 * scale as i64).min(i32::MAX as i64 / 2) as i32;
         DRect::new(x, y, w, font::H * scale)
     }
+}
+
+/// The cell of the monospace face at `percent` of its size: its width and its line height.
+pub fn mono_cell(percent: i32) -> (i32, i32) {
+    let adv = typeface::MONO.glyph('M').map_or(134, |g| g.adv as i32);
+    (
+        ((adv * percent / 100 + 8) >> 4).max(1),
+        (typeface::MONO.line_height() * percent / 100).max(1),
+    )
+}
+
+/// Draw `s` in the monospace face at `percent` of its size (100 to 400) with the top left of its first cell at `(x, y)`: every glyph is enlarged smoothly (bilinear on its
+/// coverage) and the pen moves by exactly one cell of [`mono_cell`], so a line stays on the grid. Returns the width drawn. Glyphs outside the canvas's clip are not drawn.
+pub fn mono_label(
+    c: &mut Canvas<'_>,
+    x: i32,
+    y: i32,
+    percent: i32,
+    colour: u32,
+    alpha: u32,
+    s: &str,
+) -> i32 {
+    let face = &typeface::MONO;
+    let sc = percent.clamp(100, 400);
+    let cell = mono_cell(sc).0 as i64;
+    let clip = c.clip();
+    let cov = |g: &typeface::Glyph, sx: i32, sy: i32| -> i32 {
+        if sx < 0 || sy < 0 || sx >= g.w as i32 || sy >= g.h as i32 {
+            return 0;
+        }
+        let i = (sy * g.w as i32 + sx) as usize;
+        let byte = face.data[g.off as usize + i / 2];
+        (if i.is_multiple_of(2) {
+            byte & 15
+        } else {
+            byte >> 4
+        }) as i32
+            * 17
+    };
+    let mut pen = x as i64 * 16;
+    for ch in s.chars() {
+        let Some(g) = face.glyph(ch).or_else(|| face.glyph('?')) else {
+            continue;
+        };
+        if g.w > 0 && g.h > 0 {
+            let gx = (((pen + 8) >> 4) + (g.bx as i64 * sc as i64).div_euclid(100)) as i32;
+            let gy = y + (g.by as i32 * sc).div_euclid(100);
+            let (dw, dh) = ((g.w as i32 * sc + 99) / 100, (g.h as i32 * sc + 99) / 100);
+            // (a glyph wholly outside the clip draws nothing: the cost of a long line is what is on the canvas)
+            let seen = gx + dw >= clip.x - 1
+                && gx <= clip.right()
+                && gy + dh >= clip.y - 1
+                && gy <= clip.bottom();
+            if seen {
+                for dy in -1..=dh {
+                    // the source row under this row's middle, in 1/256 pixels
+                    let fy = ((2 * dy + 1) * 100 * 128) / sc - 128;
+                    let (y0, ty) = (fy >> 8, fy & 255);
+                    for dx in -1..=dw {
+                        let fx = ((2 * dx + 1) * 100 * 128) / sc - 128;
+                        let (x0, tx) = (fx >> 8, fx & 255);
+                        let top = cov(g, x0, y0) * (256 - tx) + cov(g, x0 + 1, y0) * tx;
+                        let bottom = cov(g, x0, y0 + 1) * (256 - tx) + cov(g, x0 + 1, y0 + 1) * tx;
+                        let a = ((top * (256 - ty) + bottom * ty) >> 16) as u32;
+                        if a != 0 {
+                            c.fill_blend(
+                                Rect::new(gx + dx, gy + dy, 1, 1),
+                                colour,
+                                (a.min(255) * sane_alpha(alpha) + 127) / 255,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        pen += cell * 16;
+    }
+    (((pen + 8) >> 4) - x as i64) as i32
 }
 
 /// What a run did, for tests and for the compositor's own statistics.
@@ -209,6 +311,24 @@ pub fn render_at(
                     x.clamp(-FAR, FAR) + ox,
                     y.clamp(-FAR, FAR) + oy,
                     scale.clamp(1, 16),
+                    color,
+                    sane_alpha(alpha),
+                    list.text_of(text),
+                );
+            }
+            Cmd::Mono {
+                x,
+                y,
+                percent,
+                color,
+                alpha,
+                text,
+            } => {
+                mono_label(
+                    canvas,
+                    x.clamp(-FAR, FAR) + ox,
+                    y.clamp(-FAR, FAR) + oy,
+                    percent,
                     color,
                     sane_alpha(alpha),
                     list.text_of(text),
