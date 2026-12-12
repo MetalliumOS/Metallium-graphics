@@ -1,0 +1,9 @@
+[package]
+name = "metallium-a6xx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command streams for Qualcomm Adreno A6xx GPUs: packet headers, a command buffer, and the 2D engine's solid fill and copy. No hardware access and no system calls: the driver gives it addresses and takes the words to put on its ring. Host-tested"
+
+[lints]
+workspace = true
