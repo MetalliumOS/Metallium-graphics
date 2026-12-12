@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Scratch tool, not built by build.sh yet: compiles Turnip's clear shaders with ir3 and prints binary and register assignments (see ../../docs notes).
+// Builds Turnip's clear vertex shader and its 1-target clear fragment shader (tu_clear_blit.cc) as NIR, compiles them with ir3 the way Turnip does,
+// and prints the binary and the register assignments the stage state needs.
+#include <stdio.h>
+#include <stdlib.h>
+#include "ir3/ir3_compiler.h"
+#include "ir3/ir3_shader.h"
+#include "ir3/ir3_nir.h"
+#include "nir_builder.h"
+#include "freedreno_dev_info.h"
+
+static nir_def *load_const(nir_builder *b, unsigned base, unsigned components) {
+   return nir_load_const_ir3(b, components, 32, nir_imm_int(b, 0), .base = base);
+}
+
+static nir_shader *build_clear_vs(void) {
+   nir_builder _b = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, NULL, "blit vs");
+   nir_builder *b = &_b;
+   b->shader->info.internal = true;
+   nir_variable *out_pos = nir_variable_create(b->shader, nir_var_shader_out, glsl_vec4_type(), "gl_Position");
+   out_pos->data.location = VARYING_SLOT_POS;
+   nir_def *vert0_pos = load_const(b, 0, 2);
+   nir_def *vert1_pos = load_const(b, 4, 2);
+   nir_def *depth = load_const(b, 2, 1);
+   nir_def *vertex = nir_load_vertex_id(b);
+   nir_def *pos = nir_bcsel(b, nir_i2b(b, vertex), vert1_pos, vert0_pos);
+   pos = nir_vec4(b, nir_channel(b, pos, 0), nir_channel(b, pos, 1), depth, nir_imm_float(b, 1.0));
+   nir_store_var(b, out_pos, pos, 0xf);
+   nir_variable *out_layer = nir_variable_create(b->shader, nir_var_shader_out, glsl_uint_type(), "gl_Layer");
+   out_layer->data.location = VARYING_SLOT_LAYER;
+   nir_def *layer = load_const(b, 3, 1);
+   nir_store_var(b, out_layer, layer, 1);
+   return b->shader;
+}
+
+static nir_shader *build_clear_fs(unsigned mrts) {
+   nir_builder _b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, NULL, "mrt%u clear fs", mrts);
+   nir_builder *b = &_b;
+   b->shader->info.internal = true;
+   for (unsigned i = 0; i < mrts; i++) {
+      nir_variable *out_color = nir_variable_create(b->shader, nir_var_shader_out, glsl_vec4_type(), "color");
+      out_color->data.location = FRAG_RESULT_DATA0 + i;
+      nir_def *color = load_const(b, 4 * i, 4);
+      nir_store_var(b, out_color, color, 0xf);
+   }
+   return b->shader;
+}
+
+static void dump(struct ir3_compiler *c, nir_shader *nir, unsigned consts, const char *name) {
+   nir->options = ir3_get_compiler_options(c);
+   nir_assign_io_var_locations(nir, nir_var_shader_in, &nir->num_inputs, nir->info.stage);
+   nir_assign_io_var_locations(nir, nir_var_shader_out, &nir->num_outputs, nir->info.stage);
+   const struct ir3_shader_options options = {
+      .num_reserved_user_consts = (consts + 7) & ~7u,
+      .api_wavesize = IR3_SINGLE_OR_DOUBLE,
+      .real_wavesize = IR3_SINGLE_OR_DOUBLE,
+   };
+   ir3_finalize_nir(c, &options.nir_options, nir);
+   struct ir3_shader *sh = ir3_shader_from_nir(c, nir, &options, NULL);
+   struct ir3_shader_key key = {};
+   bool created;
+   struct ir3_shader_variant *so = ir3_shader_get_variant(sh, &key, false, false, &created);
+   printf("== %s\n", name);
+   printf("sizedwords %u  info.size %u  instrlen %u  constlen %u  max_reg %d  max_half_reg %d  max_const %d  branchstack %u\n",
+          so->info.sizedwords, so->info.size, so->instrlen, so->constlen, so->info.max_reg, so->info.max_half_reg, so->info.max_const, so->branchstack);
+   printf("mergedregs %d  early_fragment_tests %d  double_threadsize %d  multi_dword_ldp_stp %d  max_waves %d\n", so->mergedregs, so->fs.early_fragment_tests, so->info.double_threadsize, so->info.multi_dword_ldp_stp, so->info.max_waves);
+   printf("outputs_count %u:", so->outputs_count);
+   for (unsigned i = 0; i < so->outputs_count; i++) printf(" [slot %u regid %u half %d]", so->outputs[i].slot, so->outputs[i].regid, so->outputs[i].half);
+   printf("\ninputs_count %u total_in %u varying_in %u:", so->inputs_count, so->total_in, so->varying_in);
+   for (unsigned i = 0; i < so->inputs_count; i++) printf(" [slot %u regid %u compmask %u inloc %u bary %d]", so->inputs[i].slot, so->inputs[i].regid, so->inputs[i].compmask, so->inputs[i].inloc, so->inputs[i].bary);
+   printf("\nvertex_id regid %u  instance_id %u  primitive_id %u  \n", ir3_find_sysval_regid(so, SYSTEM_VALUE_VERTEX_ID), ir3_find_sysval_regid(so, SYSTEM_VALUE_INSTANCE_ID), ir3_find_sysval_regid(so, SYSTEM_VALUE_PRIMITIVE_ID));
+   printf("fs: color regid %u, writes_pos %d\nbin:", ir3_find_output_regid(so, FRAG_RESULT_DATA0), so->writes_pos);
+   uint32_t *bin = (uint32_t *)so->bin;
+   for (unsigned i = 0; i < so->info.sizedwords; i++) printf("%s0x%08x", i % 8 ? " " : "\n  ", bin[i]);
+   printf("\n");
+}
+
+int main(void) {
+   struct fd_dev_id id = { .gpu_id = 630 };
+   const struct fd_dev_info *info = fd_dev_info_raw(&id);
+   struct ir3_compiler_options opts = {0};
+   struct ir3_compiler *c = ir3_compiler_create(NULL, &id, info, &opts);
+   dump(c, build_clear_vs(), 2, "clear vs");
+   dump(c, build_clear_fs(1), 1, "clear fs (1 mrt)");
+   return 0;
+}
