@@ -344,3 +344,78 @@ fn row_groups_of_the_phone_screen() {
     assert_eq!(row_groups(0x1000, 4321, 0, 4), Err(Error::Pitch));
     assert_eq!(row_groups(0x1000, 4320, 0, 0).unwrap(), [None, None]);
 }
+
+#[test]
+fn ring_placement_never_leaves_the_pointer_at_the_end_or_pads_nothing() {
+    assert_eq!(
+        place(0, 8192, 61),
+        Some(Place {
+            pad: None,
+            start: 0,
+            wptr: 61
+        })
+    );
+    // fits exactly up to the end: the pointer wraps to 0 and there is no padding
+    assert_eq!(
+        place(8192 - 61, 8192, 61),
+        Some(Place {
+            pad: None,
+            start: 8192 - 61,
+            wptr: 0
+        })
+    );
+    // does not fit: the rest of the ring is padded, the list goes to the start
+    assert_eq!(
+        place(8192 - 60, 8192, 61),
+        Some(Place {
+            pad: Some((8192 - 60, 60)),
+            start: 0,
+            wptr: 61
+        })
+    );
+    assert_eq!(
+        place(8191, 8192, 2),
+        Some(Place {
+            pad: Some((8191, 1)),
+            start: 0,
+            wptr: 2
+        })
+    );
+    // impossible requests
+    assert_eq!(place(0, 8192, 0), None);
+    assert_eq!(place(0, 8192, 8192), None);
+    assert_eq!(place(8192, 8192, 1), None);
+}
+
+#[test]
+fn ring_placement_over_many_lists_stays_inside_and_covers_every_dword() {
+    let size = 512u32;
+    let mut wptr = 0u32;
+    let mut state = 12345u32;
+    let mut written = vec![0u32; size as usize];
+    for list in 1..=20_000u32 {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        let n = 1 + (state >> 16) % 100;
+        let p = place(wptr, size, n).unwrap();
+        assert!(p.wptr < size, "pointer {} after list {list}", p.wptr);
+        if let Some((at, len)) = p.pad {
+            assert!(
+                len > 0 && at + len == size,
+                "the padding ends at the end of the ring"
+            );
+            assert_eq!(at, wptr);
+            for w in &mut written[at as usize..(at + len) as usize] {
+                *w = list;
+            }
+        }
+        assert!(p.start + n <= size);
+        for w in &mut written[p.start as usize..(p.start + n) as usize] {
+            *w = list;
+        }
+        wptr = p.wptr;
+    }
+    assert!(
+        written.iter().all(|&w| w != 0),
+        "every dword of the ring was written (by a list or by padding)"
+    );
+}

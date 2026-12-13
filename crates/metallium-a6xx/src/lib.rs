@@ -13,10 +13,12 @@
 
 mod blit2d;
 mod cmd;
+mod ring;
 mod rows;
 
 pub use blit2d::{copy, fill, Scratch, COMPLETION_OFFSET};
 pub use cmd::{event, op, pkt4, pkt7, CmdBuf};
+pub use ring::{place, Place};
 pub use rows::{row_groups, Group};
 
 /// A linear RGBA8 surface in GPU address space.
