@@ -207,6 +207,20 @@ pub fn render_at(
     ox: i32,
     oy: i32,
 ) -> Stats {
+    render_at_with(list, images, canvas, ox, oy, None)
+}
+
+/// [`render_at`] where each plain `Fill` is first offered to `fill_hook` as the rectangle on the canvas (already inside the canvas's current clip and
+/// not empty) and its colour: when the hook returns true it did the fill (a GPU, say) and the soft renderer skips it. The compositor uses it for a
+/// window that asked for its fills to go to the GPU.
+pub fn render_at_with(
+    list: &CommandList,
+    images: &dyn Images,
+    canvas: &mut Canvas<'_>,
+    ox: i32,
+    oy: i32,
+    mut fill_hook: Option<&mut dyn FnMut(Rect, u32) -> bool>,
+) -> Stats {
     let (ox, oy) = (sane_coord(ox), sane_coord(oy));
     // (these shadow the plain conversions with the same names: every position below goes through them)
     let rect = |r: DRect| {
@@ -233,7 +247,13 @@ pub fn render_at(
                     canvas.set_clip(c);
                 }
             }
-            Cmd::Fill { r, color } => canvas.fill(rect(r), color),
+            Cmd::Fill { r, color } => {
+                let q = rect(r);
+                let visible = q.intersect(&canvas.clip());
+                if visible.is_empty() || !fill_hook.as_mut().is_some_and(|h| h(visible, color)) {
+                    canvas.fill(q, color)
+                }
+            }
             Cmd::FillBlend { r, color, alpha } => {
                 canvas.fill_blend(rect(r), color, sane_alpha(alpha))
             }

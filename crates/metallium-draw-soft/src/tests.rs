@@ -911,3 +911,32 @@ fn a_very_long_monospace_line_costs_what_is_on_the_canvas() {
     let bytes = wire::encode(&l).unwrap();
     assert_eq!(wire::decode(&bytes, 100, 1 << 20).unwrap().len(), 1);
 }
+
+#[test]
+fn the_fill_hook_sees_each_fill_clipped_and_a_taken_fill_is_not_drawn_again() {
+    let mut l = CommandList::new();
+    l.fill(dr(0, 0, 10, 10), 0x111111).unwrap();
+    l.push_clip(dr(2, 2, 4, 4)).unwrap();
+    l.fill(dr(0, 0, 10, 10), 0x222222).unwrap(); // the hook sees 4x4 at (2, 2) (the clip), moved by the list's origin
+    l.pop_clip().unwrap();
+    l.fill(dr(100, 100, 5, 5), 0x333333).unwrap(); // wholly outside the canvas: the hook is not asked
+    let mut seen = Vec::new();
+    let mut px = vec![0u32; (W * H) as usize];
+    let mut c = Canvas::new(&mut px, W, H, W);
+    // the hook takes the first fill only (it "draws" it on the GPU: nothing appears in the pixels)
+    let mut hook = |r: Rect, color: u32| {
+        seen.push((r, color));
+        color == 0x111111
+    };
+    render_at_with(&l, &NoImages, &mut c, 1, 1, Some(&mut hook));
+    assert_eq!(
+        seen,
+        vec![
+            (Rect::new(1, 1, 10, 10), 0x111111),
+            (Rect::new(3, 3, 4, 4), 0x222222)
+        ]
+    );
+    assert_eq!(px[(W + 1) as usize], 0); // taken: not drawn
+    assert_eq!(px[(3 * W + 3) as usize], 0x222222); // refused: drawn by the soft renderer
+    assert_eq!(px[(7 * W + 7) as usize], 0); // outside the clip
+}
