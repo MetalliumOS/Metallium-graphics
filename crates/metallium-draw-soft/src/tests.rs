@@ -940,3 +940,24 @@ fn the_fill_hook_sees_each_fill_clipped_and_a_taken_fill_is_not_drawn_again() {
     assert_eq!(px[(3 * W + 3) as usize], 0x222222); // refused: drawn by the soft renderer
     assert_eq!(px[(7 * W + 7) as usize], 0); // outside the clip
 }
+
+#[test]
+fn blend_hook_gets_translucent_fills_and_can_take_or_refuse_them() {
+    let mut l = CommandList::new();
+    l.fill_blend(dr(2, 3, 10, 4), 0x00ff_0000, 128).unwrap();
+    let mut seen = Vec::new();
+    let mut take = |r: Rect, c: u32, a: u32| {
+        seen.push((r, c, a));
+        true
+    };
+    let mut px = background();
+    render_at_hooks(&l, &NoImages, &mut Canvas::new(&mut px, W, H, W), 0, 0, None, Some(&mut take));
+    assert_eq!(px, background(), "a hook that takes the fill leaves the canvas alone");
+    assert_eq!(seen, vec![(Rect::new(2, 3, 10, 4), 0x00ff_0000, 128)]);
+    let mut refuse = |_: Rect, _: u32, _: u32| false;
+    let mut px = background();
+    render_at_hooks(&l, &NoImages, &mut Canvas::new(&mut px, W, H, W), 0, 0, None, Some(&mut refuse));
+    let mut plain = background();
+    render(&l, &NoImages, &mut Canvas::new(&mut plain, W, H, W));
+    assert_eq!(px, plain, "a hook that refuses it leaves the canvas to draw it");
+}

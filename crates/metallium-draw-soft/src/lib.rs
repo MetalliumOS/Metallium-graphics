@@ -219,7 +219,21 @@ pub fn render_at_with(
     canvas: &mut Canvas<'_>,
     ox: i32,
     oy: i32,
+    fill_hook: Option<&mut dyn FnMut(Rect, u32) -> bool>,
+) -> Stats {
+    render_at_hooks(list, images, canvas, ox, oy, fill_hook, None)
+}
+
+/// As [`render_at_with`], and `blend_hook` (rectangle, colour, alpha 0..=255) is offered every translucent fill (`Cmd::FillBlend`) first: true means the hook drew it, source over
+/// destination with the alpha; false and the canvas draws it.
+pub fn render_at_hooks(
+    list: &CommandList,
+    images: &dyn Images,
+    canvas: &mut Canvas<'_>,
+    ox: i32,
+    oy: i32,
     mut fill_hook: Option<&mut dyn FnMut(Rect, u32) -> bool>,
+    mut blend_hook: Option<&mut dyn FnMut(Rect, u32, u32) -> bool>,
 ) -> Stats {
     let (ox, oy) = (sane_coord(ox), sane_coord(oy));
     // (these shadow the plain conversions with the same names: every position below goes through them)
@@ -255,7 +269,11 @@ pub fn render_at_with(
                 }
             }
             Cmd::FillBlend { r, color, alpha } => {
-                canvas.fill_blend(rect(r), color, sane_alpha(alpha))
+                let q = rect(r);
+                let (a, visible) = (sane_alpha(alpha), q.intersect(&canvas.clip()));
+                if visible.is_empty() || !blend_hook.as_mut().is_some_and(|h| h(visible, color, a as u32)) {
+                    canvas.fill_blend(q, color, a)
+                }
             }
             Cmd::GradientV { r, top, bottom } => canvas.gradient_v(rect(r), top, bottom),
             Cmd::FillRound {
