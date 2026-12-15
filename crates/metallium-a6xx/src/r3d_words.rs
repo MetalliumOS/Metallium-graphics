@@ -92,9 +92,9 @@ pub(crate) const GEOM_CONST_PKT: [u32; 4] = [0x70328003, 0x00a24000, 0x00001000,
 pub(crate) const DRAW: [u32; 4] = [0x70388003, 0x00000088, 0x00000001, 0x00000002];
 /// `r3d_teardown`.
 pub(crate) const TEARDOWN: [u32; 2] = [0x40889101, 0x00000000];
-/// The seven shaders' binaries (ir3, from Mesa's compiler), 128 bytes each: the clear vertex and fragment shaders, the blit vertex shader and the blit fragment shader (a texture fetch),
-/// the triangle's vertex shader and fragment shader (a colour varying) and the mesh vertex shader (reads a vertex buffer). A driver puts the image at a 128-byte aligned GPU address `a`: they are at `a`, `a + 128`, ... `a + 640`.
-pub(crate) const SHADERS: [u32; 224] = [
+/// The eight shaders' binaries (ir3, from Mesa's compiler), 128 bytes each: the clear vertex and fragment shaders, the blit vertex shader and the blit fragment shader (a texture fetch),
+/// the triangle's vertex shader and fragment shader (a colour varying) the mesh vertex shader (reads a vertex buffer) and the textured mesh vertex shader (position and texel coordinates). A driver puts the image at a 128-byte aligned GPU address `a`: they are at `a`, `a + 128`, ... `a + 640`.
+pub(crate) const SHADERS: [u32; 256] = [
     0x20000000, 0x42b50000, 0x00000003, 0x202cc001, 0x00000002, 0x202cc004,
     0x3f800000, 0x204cc005, 0x30001004, 0x64800902, 0x00000000, 0x03000000,
     0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
@@ -132,7 +132,12 @@ pub(crate) const SHADERS: [u32; 224] = [
     0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
     0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
     0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x204cc004, 0x00000000, 0x204cc007,
+    0x3f800000, 0x204cc008, 0x10000000, 0x40100005, 0x10021001, 0x63808006,
+    0x00000000, 0x03000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000,
 ];
 /// `r3d_setup` for a texture copy (blit, not clear): the blit shaders' stage state.
 pub(crate) const SETUP_BLIT: [u32; 239] = [
@@ -286,6 +291,58 @@ pub(crate) const SETUP_MESH_HOLES: [(usize, Hole); 5] = [(38, Hole::Vs), (48, Ho
 
 /// The mesh vertex shader's constant load (indirect, one vec4): kept to check the direct form.
 pub(crate) const MESH_CONST_PKT: [u32; 4] = [0x70328003, 0x00624000, 0x00000000, 0x99990000];
+/// The blit setup with the textured mesh vertex shader, then the vertex input (position and texel coordinates, 16 bytes a vertex).
+pub(crate) const SETUP_TEXMESH: [u32; 249] = [
+    0x4080f002, 0x00000000, 0x3fff3fff, 0x48840a02, 0x00000000, 0x3fff3fff,
+    0x4880a101, 0x00c00000, 0x48880001, 0x00c00000, 0x40bb0801, 0x0007ff9f,
+    0x48a82301, 0x00000100, 0x48b80001, 0x00000101, 0x48a83b01, 0x00000000,
+    0x40b80101, 0x00000000, 0x40a86301, 0x00000000, 0x40b80201, 0x00000000,
+    0x48a89401, 0x00000000, 0x48b80301, 0x00000000, 0x48ab0401, 0x00020300,
+    0x40bb1001, 0x00000100, 0x40a80001, 0x00100180, 0x40a82401, 0x00000001,
+    0x40a81b07, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x48a82501, 0x00000000, 0x70328003, 0x00620000,
+    0x00000000, 0x00000000, 0x40a98001, 0x81500100, 0x40ab0501, 0x00000001,
+    0x48a98207, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x48a9a901, 0x00000000, 0x70348003, 0x00720000,
+    0x00000000, 0x00000000, 0x409b0001, 0x00000000, 0x70dc0004, 0x00009216,
+    0x00000000, 0x00009305, 0x00000000, 0x40a80301, 0x0f050302, 0x48a81301,
+    0x00000200, 0x40930101, 0x00ff0206, 0x48910101, 0x00ffff00, 0x48931101,
+    0x00ffff00, 0x48800101, 0x00000000, 0x489b0101, 0x00000006, 0x48a80201,
+    0x00000002, 0x48910401, 0x00ffffff, 0x48931401, 0x00ffffff, 0x48809b01,
+    0x00000000, 0x40920001, 0x00000000, 0x48920801, 0x00000000, 0x706d8003,
+    0x00000004, 0x00009b07, 0x00000000, 0x40a00801, 0x00000000, 0x48a00001,
+    0x00000202, 0x40a0d002, 0x00000003, 0x00000023, 0x40a00101, 0xfcfcfcfc,
+    0x40a00201, 0x0000fcfc, 0x48a00302, 0xfcfcfcfc, 0x000000fc, 0x48a00501,
+    0x0000fcfc, 0x48a00601, 0x00000000, 0x40980601, 0x00000000, 0x40a99e02,
+    0x00000001, 0x23c20000, 0x48a9a301, 0x00000000, 0x40b98285, 0x00000007,
+    0xfcfcfcfc, 0xfcfcfc00, 0xfcfcfcfc, 0x0000fcfc, 0x48b98001, 0x00000003,
+    0x40800501, 0x00000001, 0x48880902, 0x00000401, 0x00000000, 0x40881001,
+    0x00000000, 0x40810101, 0x00000000, 0x48810901, 0x00000000, 0x40921204,
+    0xfffffffc, 0xffffffff, 0xffffffff, 0xffffffff, 0x40930401, 0xff01ff02,
+    0x40a98c01, 0xfcfcfc00, 0x48a98e01, 0x00000002, 0x48a98b01, 0x0000000f,
+    0x40880b01, 0x00000000, 0x40880d01, 0x0000000f, 0x40800001, 0x00000381,
+    0x40809001, 0x00000000, 0x40998001, 0x00000000, 0x48910701, 0x00000000,
+    0x4880d002, 0x00000000, 0x7fff7fff, 0x4880b002, 0x00000000, 0x7fff7fff,
+    0x40a00e02, 0x00000000, 0x00000000, 0x48a98e01, 0x00000002, 0x40b30002,
+    0x00000000, 0x00000004, 0x4880a202, 0x00000000, 0x00000004, 0x40880202,
+    0x00000000, 0x00000004, 0x48a98d01, 0x00000001, 0x48880c01, 0x00000001,
+    0x40a98901, 0x00000000, 0x48886501, 0xffff0000, 0x40887001, 0x00000000,
+    0x48887101, 0x00000000, 0x48811401, 0x00000000, 0x48809401, 0x00000000,
+    0x40888001, 0x00000000, 0x40811501, 0x00000000, 0x48888801, 0x00000000,
+    0x40888901, 0x00000000, 0x48888701, 0x00000000, 0x48a99601, 0x00000030,
+    0x40882001, 0x00000780, 0x48880f01, 0x00000000, 0x40a98a01, 0x00000000,
+    0x48810001, 0x00000000, 0x40889801, 0x00000000, 0x4080a001, 0x00000002,
+    0x40889101, 0x00000001, 0x40880e01, 0x00000000, 0x48a09004, 0xc6700000,
+    0x00000001, 0xc6700100, 0x00000001, 0x40a01083, 0x00000000, 0x00000000,
+    0x7e7e7e7e, 0x40a01301, 0x000007d7,
+];
+pub(crate) const SETUP_TEXMESH_HOLES: [(usize, Hole); 5] = [(38, Hole::Vs), (48, Hole::Vs), (56, Hole::Fs), (66, Hole::Fs), (244, Hole::Verts)];
+
+/// The textured mesh draw (TRILIST, the vertex count in word 3), where the fetch size and stride are in `SETUP_TEXMESH`, and the sampler's first word with the linear filter.
+pub(crate) const DRAW_TEXMESH: [u32; 4] = [0x70388003, 0x00000084, 0x00000001, 0x7c7c7c7c];
+pub(crate) const TEXMESH_SIZE_AT: usize = 246;
+pub(crate) const TEXMESH_STRIDE_AT: usize = 248;
+pub(crate) const SAMPLER_LINEAR: u32 = 0x0006092a;
 /// The mesh draw (TRILIST, the vertex count in word 3) and where the fetch size (in bytes) and stride are in `SETUP_MESH`.
 pub(crate) const DRAW_MESH: [u32; 4] = [0x70388003, 0x00000084, 0x00000001, 0x7c7c7c7c];
 pub(crate) const MESH_SIZE_AT: usize = 243;

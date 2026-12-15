@@ -90,6 +90,29 @@ static nir_shader *build_mesh_vs(void) {
    return b->shader;
 }
 
+// A textured mesh: position (vec2) moved by the same three constants, and texture coordinates (vec2, in texels) passed on as the blit shaders' `coords` varying (a vec3, as Turnip's blit vertex shader writes it).
+static nir_shader *build_meshtex_vs(void) {
+   nir_builder _b = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, NULL, "textured mesh vs");
+   nir_builder *b = &_b;
+   b->shader->info.internal = true;
+   nir_variable *in_pos = nir_variable_create(b->shader, nir_var_shader_in, glsl_vec_type(2), "pos");
+   in_pos->data.location = VERT_ATTRIB_GENERIC0;
+   nir_variable *in_uv = nir_variable_create(b->shader, nir_var_shader_in, glsl_vec_type(2), "uv");
+   in_uv->data.location = VERT_ATTRIB_GENERIC1;
+   nir_variable *out_pos = nir_variable_create(b->shader, nir_var_shader_out, glsl_vec4_type(), "gl_Position");
+   out_pos->data.location = VARYING_SLOT_POS;
+   nir_variable *out_coords = nir_variable_create(b->shader, nir_var_shader_out, glsl_vec_type(3), "coords");
+   out_coords->data.location = VARYING_SLOT_VAR0;
+   nir_def *k = load_const(b, 0, 4);
+   nir_def *xy = nir_load_var(b, in_pos);
+   nir_def *x = nir_fadd(b, nir_channel(b, xy, 0), nir_channel(b, k, 0));
+   nir_def *y = nir_fadd(b, nir_fmul(b, nir_channel(b, xy, 1), nir_channel(b, k, 1)), nir_channel(b, k, 2));
+   nir_store_var(b, out_pos, nir_vec4(b, x, y, nir_imm_float(b, 0.0), nir_imm_float(b, 1.0)), 0xf);
+   nir_def *uv = nir_load_var(b, in_uv);
+   nir_store_var(b, out_coords, nir_vec3(b, nir_channel(b, uv, 0), nir_channel(b, uv, 1), nir_imm_float(b, 0.0)), 0x7);
+   return b->shader;
+}
+
 static nir_shader *build_tri_fs(void) {
    nir_builder _b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, NULL, "triangle fs");
    nir_builder *b = &_b;

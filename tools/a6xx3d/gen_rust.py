@@ -96,13 +96,26 @@ mdraw = mwords[m_dst + 4:m_dst + 8]
 m_size_at = mwords.index(0x7e7e7e7e) - m_init
 m_stride_at = [i for i, v in enumerate(mwords) if v & 0xfff == 0x7d7 and mwords[i - 1] >> 16 == 0x40a0][0] - m_init
 assert mwords.count(0x7e7e7e7e) == 1 and mdraw[3] == 0x7c7c7c7c
+# ---- the textured mesh stream
+xsec = dict(re.findall(r"(\w+) (\d+)", re.search(r"^XSECTIONS (.*)$", txt, re.M).group(1)))
+x_init, x_setup, x_src, x_dst, x_total = (int(xsec[k]) for k in ("init", "setup", "src", "dst", "total"))
+xwords = numbered(txt.split("XWORDS\n")[1])
+assert len(xwords) == x_total and xwords[:x_init] == words[:init]
+assert xwords[x_setup:x_src] == bwords[b_setup:b_src], "the texture and sampler loads are the textured rectangle's"
+assert xwords[x_src:x_dst] == words[color:dst], "the destination registers are the same"
+assert xwords[x_dst + 8:] == words[dst + 8:total] and len(xwords) - x_dst - 8 == 2
+xdraw = xwords[x_dst + 4:x_dst + 8]
+x_size_at = xwords.index(0x7e7e7e7e) - x_init
+x_stride_at = [i for i, v in enumerate(xwords) if v & 0xfff == 0x7d7 and xwords[i - 1] >> 16 == 0x40a0][0] - x_init
+assert xwords.count(0x7e7e7e7e) == 1 and xdraw[3] == 0x7c7c7c7c
+samplin = int(re.search(r"^SAMPLIN (0x[0-9a-f]+)", txt, re.M).group(1), 16)
 def shader(name):
     m = re.search(r"^SHADER " + name + r" dwords (\d+)\n((?:  0x.*\n)+)", txt, re.M)
     ws = [int(x, 16) for x in re.findall(r"0x[0-9a-f]{8}", m.group(2))]
     assert len(ws) == int(m.group(1)) == 32
     return ws
-sh = shader("vs") + shader("fs") + shader("bvs") + shader("bfs") + shader("tvs") + shader("tfs") + shader("mvs")
-out.append("/// The seven shaders' binaries (ir3, from Mesa's compiler), 128 bytes each: the clear vertex and fragment shaders, the blit vertex shader and the blit fragment shader (a texture fetch),\n/// the triangle's vertex shader and fragment shader (a colour varying) and the mesh vertex shader (reads a vertex buffer). A driver puts the image at a 128-byte aligned GPU address `a`: they are at `a`, `a + 128`, ... `a + 640`.\npub(crate) const SHADERS: [u32; 224] = [\n" + "\n".join("    " + ", ".join(f"0x{w:08x}" for w in sh[i:i + 6]) + "," for i in range(0, 224, 6)) + "\n];")
+sh = shader("vs") + shader("fs") + shader("bvs") + shader("bfs") + shader("tvs") + shader("tfs") + shader("mvs") + shader("xvs")
+out.append("/// The eight shaders' binaries (ir3, from Mesa's compiler), 128 bytes each: the clear vertex and fragment shaders, the blit vertex shader and the blit fragment shader (a texture fetch),\n/// the triangle's vertex shader and fragment shader (a colour varying) the mesh vertex shader (reads a vertex buffer) and the textured mesh vertex shader (position and texel coordinates). A driver puts the image at a 128-byte aligned GPU address `a`: they are at `a`, `a + 128`, ... `a + 640`.\npub(crate) const SHADERS: [u32; 256] = [\n" + "\n".join("    " + ", ".join(f"0x{w:08x}" for w in sh[i:i + 6]) + "," for i in range(0, 256, 6)) + "\n];")
 out.append(arr2("SETUP_BLIT", bwords, b_init, b_setup, "`r3d_setup` for a texture copy (blit, not clear): the blit shaders' stage state."))
 out.append(arr2("SRC", bwords, b_setup, b_src, "`r3d_src_buffer`: the loads and registers that point the fragment shader at the texture and sampler (addresses relative to the texture block)."))
 out.append(f"/// The texture descriptor (16 words) and the sampler (4 words) of `r3d_src_buffer`, as the 32 words Turnip's allocation holds (the rest zero), with markers for the source address (words 4, 5) and the size and pitch fields.\npub(crate) const TEXTURE: [u32; 32] = [{', '.join(f'0x{w:08x}' for w in tex)}];")
@@ -111,6 +124,8 @@ out.append(arr2("SETUP_TRI", twords, t_init, t_setup, "`r3d_setup` for the trian
 out.append(f"/// The triangle's vertex-shader constant load (indirect, six vec4).\npub(crate) const TRI_CONST_PKT: [u32; 4] = [{', '.join(f'0x{w:08x}' for w in tgeom)}];")
 out.append(arr2("SETUP_MESH", mwords, m_init, m_setup, "The triangle's setup with the mesh vertex shader, then the vertex input: decode of the position and colour attributes and the fetch base, size and stride of the vertex buffer."))
 out.append(f"/// The mesh vertex shader's constant load (indirect, one vec4): kept to check the direct form.\npub(crate) const MESH_CONST_PKT: [u32; 4] = [{', '.join(f'0x{w:08x}' for w in mconst)}];")
+out.append(arr2("SETUP_TEXMESH", xwords, x_init, x_setup, "The blit setup with the textured mesh vertex shader, then the vertex input (position and texel coordinates, 16 bytes a vertex)."))
+out.append(f"/// The textured mesh draw (TRILIST, the vertex count in word 3), where the fetch size and stride are in `SETUP_TEXMESH`, and the sampler's first word with the linear filter.\npub(crate) const DRAW_TEXMESH: [u32; 4] = [{', '.join(f'0x{w:08x}' for w in xdraw)}];\npub(crate) const TEXMESH_SIZE_AT: usize = {x_size_at};\npub(crate) const TEXMESH_STRIDE_AT: usize = {x_stride_at};\npub(crate) const SAMPLER_LINEAR: u32 = 0x{samplin:08x};")
 out.append(f"/// The mesh draw (TRILIST, the vertex count in word 3) and where the fetch size (in bytes) and stride are in `SETUP_MESH`.\npub(crate) const DRAW_MESH: [u32; 4] = [{', '.join(f'0x{w:08x}' for w in mdraw)}];\npub(crate) const MESH_SIZE_AT: usize = {m_size_at};\npub(crate) const MESH_STRIDE_AT: usize = {m_stride_at};")
 out.append(f"/// The draw of the triangle: three vertices, TRILIST.\npub(crate) const DRAW_TRI: [u32; 4] = [{', '.join(f'0x{w:08x}' for w in tdraw)}];")
 out.append(f"/// The vertex-shader constant load of `r3d_coords` (indirect, two vec4): kept to check the direct form.\npub(crate) const BLIT_COORDS_PKT: [u32; 4] = [{', '.join(f'0x{w:08x}' for w in bcoords)}];")

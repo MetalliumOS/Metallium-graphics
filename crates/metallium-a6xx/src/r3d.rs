@@ -25,7 +25,7 @@ const CP_SET_AMBLE: u32 = 85;
 /// Where the shaders, the global page and the texture block are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pipeline3d {
-    /// The GPU address of the shader image ([`shader_image`], 896 bytes): a multiple of 128.
+    /// The GPU address of the shader image ([`shader_image`], 1024 bytes): a multiple of 128.
     pub shaders: u64,
     /// Whether every operation starts with the static state ([`Pipeline3d::init`]). Off, the caller has emitted it once and nothing (the 2D engine, another client's commands) has touched the registers since.
     pub with_init: bool,
@@ -74,6 +74,23 @@ pub fn vertex_words(v: &Vertex) -> [u32; 3] {
     [v.x.to_bits(), v.y.to_bits(), b(v.rgba[0]) | b(v.rgba[1]) << 8 | b(v.rgba[2]) << 16 | b(v.rgba[3]) << 24]
 }
 
+/// Bytes of one vertex of a textured mesh in memory ([`textured_vertex_words`]).
+pub const TEXTURED_VERTEX_BYTES: u32 = 16;
+
+/// A vertex of a textured mesh: the position (as for [`vertex_words`]) and the place in the source image it takes its colour from, in texels (0 is the left or top edge of the first texel).
+pub fn textured_vertex_words(x: f32, y: f32, u: f32, v: f32) -> [u32; 4] {
+    [x.to_bits(), y.to_bits(), u.to_bits(), v.to_bits()]
+}
+
+/// How a texture is sampled between texel centres.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filter {
+    /// The nearest texel: exact copies and pixel art.
+    Nearest,
+    /// A mix of the four nearest (the texels' centres are half a texel in from their edges).
+    Linear,
+}
+
 /// How a mesh's positions are moved before they are drawn: `x + x_add`, `y * y_mul + y_add`. The identity is `{0, 1, 0}`; a display buffer whose rows are not 64 bytes apart is drawn as two
 /// surfaces of every other row, each with `y_mul` 0.5 and the `y_add` that keeps the pixel centres on the buffer's rows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,20 +111,28 @@ pub struct Source {
     pub height: u32,
 }
 
-/// The seven shaders' binaries (896 bytes): copy them to the address in [`Pipeline3d::shaders`].
-pub fn shader_image() -> &'static [u32; 224] {
+/// The eight shaders' binaries (1024 bytes): copy them to the address in [`Pipeline3d::shaders`].
+pub fn shader_image() -> &'static [u32; 256] {
     &SHADERS
 }
 
 /// The texture descriptor and the sampler for `src` (20 words = 80 bytes): the words Turnip's `r3d_src_buffer` builds (RGBA8 unorm, nearest filter, clamped, unnormalised
 /// coordinates). The driver copies them to the address in [`Pipeline3d::texture`] before the blit.
 pub fn texture_block(src: &Source) -> [u32; 20] {
+    texture_block_filtered(src, Filter::Nearest)
+}
+
+/// [`texture_block`] with the sampler's filter chosen.
+pub fn texture_block_filtered(src: &Source, filter: Filter) -> [u32; 20] {
     let mut t = [0u32; 20];
     t.copy_from_slice(&TEXTURE[..20]);
     t[1] = t[1] & !(TEX_WIDTH.1 | TEX_HEIGHT.1) | (src.width << TEX_WIDTH.0) & TEX_WIDTH.1 | (src.height << TEX_HEIGHT.0) & TEX_HEIGHT.1;
     t[2] = t[2] & !TEX_PITCH.1 | (src.pitch << TEX_PITCH.0) & TEX_PITCH.1;
     t[4] = src.addr as u32;
     t[5] = (src.addr >> 32) as u32;
+    if filter == Filter::Linear {
+        t[16] = SAMPLER_LINEAR;
+    }
     t
 }
 
@@ -117,6 +142,7 @@ enum Shaders {
     Blit,
     Triangle,
     Mesh,
+    TexMesh,
 }
 
 struct Bases {
@@ -228,12 +254,13 @@ fn check(dst: &Target, r: &Rect) -> Result<(), Error> {
 
 impl Pipeline3d {
     fn bases(&self, shaders: Shaders, dst: u64) -> Bases {
-        // (the shader image: clear vs, fs; blit vs, fs; triangle vs, fs; mesh vs, which shares the triangle's fs)
+        // (the shader image: clear vs, fs; blit vs, fs; triangle vs, fs; mesh vs, which shares the triangle's fs; textured mesh vs, which shares the blit's fs)
         let (vs, fs) = match shaders {
             Shaders::Clear => (0, 1),
             Shaders::Blit => (2, 3),
             Shaders::Triangle => (4, 5),
             Shaders::Mesh => (6, 5),
+            Shaders::TexMesh => (7, 3),
         };
         Bases { vs: self.shaders + 128 * vs, fs: self.shaders + 128 * fs, global: self.global, dst, tex: self.texture, verts: 0 }
     }
@@ -342,6 +369,55 @@ impl Pipeline3d {
         put_dst(c, dst, &b);
         load_consts(c, CP_LOAD_STATE6_GEOM, SB6_VS_SHADER, &[t.x_add.to_bits(), t.y_mul.to_bits(), t.y_add.to_bits(), 0]);
         let mut d = DRAW_MESH;
+        d[3] = count;
+        for v in d {
+            c.put(v);
+        }
+        for v in TEARDOWN {
+            c.put(v);
+        }
+        c.event_ts(event::PC_CCU_FLUSH_COLOR_TS, scratch.addr + CCU_FLUSH_OFFSET, seq);
+        c.event_ts(event::CACHE_FLUSH_TS, scratch.addr + CACHE_FLUSH_OFFSET, seq);
+        c.event_ts(event::CACHE_FLUSH_TS, scratch.addr + COMPLETION_OFFSET, seq);
+        c.words().map(|_| ())
+    }
+
+    /// [`Pipeline3d::mesh`] with a texture: each vertex ([`TEXTURED_VERTEX_BYTES`] bytes, [`textured_vertex_words`]) has a place in `src` and the pixels take the (interpolated) texel there, combined with `dst`
+    /// by `blend`. The driver must have written [`texture_block_filtered`] of `src` to [`Pipeline3d::texture`]. Places outside the image take the nearest edge texel.
+    #[allow(clippy::too_many_arguments)]
+    pub fn textured_mesh<const N: usize>(&self, c: &mut CmdBuf<N>, scratch: &Scratch, seq: u32, dst: &Target, clip: Rect, verts: u64, count: u32, src: &Source, t: Transform, blend: Blend) -> Result<(), Error> {
+        check_target(dst)?;
+        let width = (dst.pitch / 4).min(0x4000);
+        if clip.w == 0 || clip.h == 0 || clip.x + clip.w > width || clip.y + clip.h > dst.height.min(0x4000) {
+            return Err(Error::Rect);
+        }
+        if !verts.is_multiple_of(4) || src.pitch == 0 || !src.pitch.is_multiple_of(64) || !src.addr.is_multiple_of(64) {
+            return Err(if verts.is_multiple_of(4) && src.addr.is_multiple_of(64) { Error::Pitch } else { Error::Address });
+        }
+        if src.width == 0 || src.height == 0 || src.width > 0x3FFF || src.height > 0x3FFF {
+            return Err(Error::Rect);
+        }
+        if count == 0 || !count.is_multiple_of(3) || count > 0xFFFF || ![t.x_add, t.y_mul, t.y_add].iter().all(|v| v.is_finite()) {
+            return Err(Error::Rect);
+        }
+        self.start(c);
+        let mut b = self.bases(Shaders::TexMesh, dst.addr);
+        b.verts = verts;
+        let mut w = SETUP_TEXMESH;
+        fill_holes(&mut w, &SETUP_TEXMESH_HOLES, &b);
+        w[TEXMESH_SIZE_AT] = count * TEXTURED_VERTEX_BYTES;
+        w[TEXMESH_STRIDE_AT] = TEXTURED_VERTEX_BYTES;
+        for v in w {
+            c.put(v);
+        }
+        put_blend(c, blend);
+        c.put(pkt4(0x80f0, 2));
+        c.put(clip.x | clip.y << 16);
+        c.put((clip.x + clip.w - 1) | (clip.y + clip.h - 1) << 16);
+        put_section(c, &SRC, &SRC_HOLES, &b);
+        put_dst(c, dst, &b);
+        load_consts(c, CP_LOAD_STATE6_GEOM, SB6_VS_SHADER, &[t.x_add.to_bits(), t.y_mul.to_bits(), t.y_add.to_bits(), 0]);
+        let mut d = DRAW_TEXMESH;
         d[3] = count;
         for v in d {
             c.put(v);
@@ -666,6 +742,49 @@ mod tests {
         assert_eq!(mesh(0x1000_0040, 3, Rect { x: 0, y: 2335, w: 10, h: 10 }, IDENT, Blend::None), Err(Error::Rect));
         assert_eq!(mesh(0x1000_0040, 3, Rect { x: 0, y: 0, w: 0, h: 10 }, IDENT, Blend::None), Err(Error::Rect));
         assert_eq!(mesh(0x1000_0040, 3, CLIP, Transform { x_add: f32::NAN, y_mul: 1.0, y_add: 0.0 }, Blend::None), Err(Error::Rect));
+    }
+
+    fn textured(count: u32, src: &Source, blend: Blend) -> Result<Vec<u32>, Error> {
+        let mut c: CmdBuf<1024> = CmdBuf::new();
+        P.textured_mesh(&mut c, &SCRATCH, 5, &DST, CLIP, 0x0000_0007_1000_0040, count, src, IDENT, blend)?;
+        Ok(c.words().unwrap().to_vec())
+    }
+
+    #[test]
+    fn a_textured_mesh_has_the_blit_fragment_shader_the_texture_and_a_16_byte_vertex() {
+        let w = textured(12, &SRC, Blend::None).unwrap();
+        assert_eq!(at(&w, P.shaders + 128 * 7), 2, "the textured mesh vertex shader");
+        assert_eq!(at(&w, P.shaders + 128 * 3), 2, "the blit fragment shader");
+        assert_eq!(at(&w, P.texture), 2);
+        assert_eq!(at(&w, P.texture + 64), 2);
+        assert_eq!(at(&w, 0x0000_0007_1000_0040), 1);
+        assert_eq!(w[INIT.len() + TEXMESH_SIZE_AT], 192, "12 vertices of 16 bytes");
+        assert_eq!(w[INIT.len() + TEXMESH_STRIDE_AT], 16);
+        assert_eq!(w.iter().filter(|&&v| matches!(v >> 16, 0x1111 | 0x2222 | 0x3333 | 0x4444 | 0x7777 | 0x8888 | 0x9999 | 0xAAAA)).count(), 0, "no marker is left");
+        assert!(w.windows(4).any(|x| x == [DRAW_TEXMESH[0], DRAW_TEXMESH[1], DRAW_TEXMESH[2], 12]));
+        assert_eq!(textured_vertex_words(1.0, 2.0, 3.0, 4.0), [1.0f32.to_bits(), 2.0f32.to_bits(), 3.0f32.to_bits(), 4.0f32.to_bits()]);
+    }
+
+    #[test]
+    fn the_linear_filter_changes_only_the_samplers_first_word() {
+        let n = texture_block_filtered(&SRC, Filter::Nearest);
+        let l = texture_block_filtered(&SRC, Filter::Linear);
+        assert_eq!(n, texture_block(&SRC));
+        assert_eq!(&n[..16], &l[..16]);
+        assert_eq!(&n[17..], &l[17..]);
+        assert_ne!(n[16], l[16]);
+        assert_eq!(l[16], SAMPLER_LINEAR);
+        assert_eq!(n[16] & !0xF, l[16] & !0xF, "only the filter bits differ");
+    }
+
+    #[test]
+    fn a_textured_mesh_refuses_what_cannot_be_drawn_safely() {
+        assert!(textured(3, &SRC, Blend::None).is_ok());
+        assert_eq!(textured(4, &SRC, Blend::None), Err(Error::Rect));
+        assert_eq!(textured(3, &Source { pitch: 1000, ..SRC }, Blend::None), Err(Error::Pitch));
+        assert_eq!(textured(3, &Source { addr: SRC.addr + 4, ..SRC }, Blend::None), Err(Error::Address));
+        assert_eq!(textured(3, &Source { width: 0, ..SRC }, Blend::None), Err(Error::Rect));
+        assert_eq!(textured(3, &Source { height: 0x4000, ..SRC }, Blend::None), Err(Error::Rect));
     }
 
     #[test]
