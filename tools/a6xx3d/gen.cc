@@ -7,6 +7,7 @@ extern "C" nir_shader *build_clear_vs(void);
 extern "C" nir_shader *build_clear_fs(unsigned mrts);
 extern "C" nir_shader *build_tri_vs(void);
 extern "C" nir_shader *build_tri_fs(void);
+extern "C" nir_shader *build_mesh_vs(void);
 
 #define A6XX_CHIP A6XX
 // helpers Turnip has elsewhere
@@ -212,6 +213,49 @@ int main() {
       for (size_t i = 0; i < s.len(); i++) printf("%zu 0x%08x\n", i, s.start[i]);
       emit_bin("tvs", dev.global_shader_variants[GLOBAL_SH_VS_BLIT]);
       emit_bin("tfs", dev.global_shader_variants[GLOBAL_SH_FS_BLIT]);
+      g_cmd = &cmd;
+   }
+   // ---- a mesh: the triangle's setup with the vertex shader reading a vertex buffer (position f32x2 at 0, colour u8x4 at 8, stride 12)
+   {
+      struct tu_cmd_buffer c4 = {}; g_cmd = &c4; c4.device = &dev;
+      dev.global_shader_variants[GLOBAL_SH_VS_BLIT] = compile(c, build_mesh_vs(), 1);
+      dev.global_shader_variants[GLOBAL_SH_FS_BLIT] = compile(c, build_tri_fs(), 0);
+      struct tu_cs s; s.device = &dev;
+      cmd::tu6_init_hw<A6XX>(&c4, &s);
+      size_t m_init = s.len();
+      tri::r3d_setup_tri<A6XX>(&c4, &s, PIPE_FORMAT_R8G8B8A8_UNORM, PIPE_FORMAT_R8G8B8A8_UNORM, 1, 0, false, false, VK_SAMPLE_COUNT_1_BIT);
+      // tu6_emit_vertex_input, for these two attributes
+      tu_cs_emit_pkt4(&s, REG_A6XX_VFD_DECODE_INSTR(0), 4);
+      tu_cs_emit(&s, A6XX_VFD_DECODE_INSTR(0, .idx = 0, .offset = 0, .instanced = false, .format = FMT6_32_32_FLOAT, .swap = WZYX, .unk30 = 1, ._float = true).value);
+      tu_cs_emit(&s, A6XX_VFD_DECODE_STEP_RATE(0, 1).value);
+      tu_cs_emit(&s, A6XX_VFD_DECODE_INSTR(0, .idx = 0, .offset = 8, .instanced = false, .format = FMT6_8_8_8_8_UNORM, .swap = WZYX, .unk30 = 1, ._float = true).value);
+      tu_cs_emit(&s, A6XX_VFD_DECODE_STEP_RATE(0, 1).value);
+      // tu6_emit_vertex_buffers / the stride: base, size and stride of binding 0
+      tu_cs_emit_regs(&s, A6XX_VFD_FETCH_BASE(0, .qword = 0xAAAA000000000000ull), A6XX_VFD_FETCH_SIZE(0, 0x7e7e7e7e));
+      tu_cs_emit_regs(&s, A6XX_VFD_FETCH_STRIDE(0, 0x7d7));
+      size_t m_setup = s.len();
+      {
+         uint32_t pitch = 0x1080, layer = 0x1000;
+         tu_cs_emit_regs(&s, A6XX_RB_MRT_BUF_INFO(0, .color_format = FMT6_8_8_8_8_UNORM, .color_tile_mode = TILE6_LINEAR, .color_swap = WZYX),
+                         A6XX_RB_MRT_PITCH(0, pitch), A6XX_RB_MRT_ARRAY_PITCH(0, layer), A6XX_RB_MRT_BASE(0, .qword = 0x4444000000000000ull), A6XX_RB_MRT_BASE_GMEM(0));
+         tu_cs_emit_pkt4(&s, REG_A6XX_RB_MRT_FLAG_BUFFER(0), 3);
+         tu_cs_emit_qw(&s, 0); tu_cs_emit(&s, 0);
+         tu_cs_emit_regs(&s, A6XX_GRAS_LRZ_MRT_BUF_INFO_0(.color_format = FMT6_8_8_8_8_UNORM));
+         tu_cs_emit_regs(&s, A6XX_RB_RENDER_CNTL(.flag_mrts = false));
+         tu_cs_emit_regs(&s, A7XX_GRAS_SU_RENDER_CNTL());
+      }
+      size_t m_dst = s.len();
+      const float k[4] = { 1, 2, 3, 4 };
+      blit::tu6_emit_blit_consts_load(&c4, &s, CP_LOAD_STATE6_GEOM, SB6_VS_SHADER, 0, k, 1);
+      tu_cs_emit_pkt7(&s, CP_DRAW_INDX_OFFSET, 3);
+      tu_cs_emit(&s, CP_DRAW_INDX_OFFSET_0_PRIM_TYPE(DI_PT_TRILIST) | CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_AUTO_INDEX) | CP_DRAW_INDX_OFFSET_0_VIS_CULL(IGNORE_VISIBILITY));
+      tu_cs_emit(&s, 1);
+      tu_cs_emit(&s, 0x7c7c7c7c);
+      blit::r3d_teardown<A6XX>(&c4, &s);
+      printf("MSECTIONS init %zu setup %zu dst %zu total %zu\n", m_init, m_setup, m_dst, s.len());
+      printf("MWORDS\n");
+      for (size_t i = 0; i < s.len(); i++) printf("%zu 0x%08x\n", i, s.start[i]);
+      emit_bin("mvs", dev.global_shader_variants[GLOBAL_SH_VS_BLIT]);
       g_cmd = &cmd;
    }
    for (auto &kv : cmd.consts) { printf("CONST 0x%llx", (unsigned long long)kv.first); for (auto w : kv.second) printf(" 0x%08x", w); printf("\n"); }

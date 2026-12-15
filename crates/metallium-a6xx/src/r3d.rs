@@ -8,7 +8,7 @@
 //! is the border-colour base: never read by these shaders but it must be a valid address) and the destination.
 
 use crate::blit2d::{CACHE_FLUSH_OFFSET, CCU_FLUSH_OFFSET};
-use crate::cmd::{event, pkt7, CmdBuf};
+use crate::cmd::{event, pkt4, pkt7, CmdBuf};
 use crate::r3d_words::*;
 use crate::{Error, Rect, Scratch, COMPLETION_OFFSET};
 
@@ -25,7 +25,7 @@ const CP_SET_AMBLE: u32 = 85;
 /// Where the shaders, the global page and the texture block are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pipeline3d {
-    /// The GPU address of the shader image ([`shader_image`], 768 bytes): a multiple of 128.
+    /// The GPU address of the shader image ([`shader_image`], 896 bytes): a multiple of 128.
     pub shaders: u64,
     /// Whether every operation starts with the static state ([`Pipeline3d::init`]). Off, the caller has emitted it once and nothing (the 2D engine, another client's commands) has touched the registers since.
     pub with_init: bool,
@@ -65,6 +65,24 @@ pub struct Vertex {
     pub rgba: [f32; 4],
 }
 
+/// Bytes of one vertex of a mesh in memory ([`vertex_words`]).
+pub const VERTEX_BYTES: u32 = 12;
+
+/// A vertex as the mesh pipeline reads it from the vertex buffer: x and y as floats (4 bytes each), then red, green, blue and alpha as one byte each (colour 0..1 scaled to 0..255).
+pub fn vertex_words(v: &Vertex) -> [u32; 3] {
+    let b = |f: f32| (f.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+    [v.x.to_bits(), v.y.to_bits(), b(v.rgba[0]) | b(v.rgba[1]) << 8 | b(v.rgba[2]) << 16 | b(v.rgba[3]) << 24]
+}
+
+/// How a mesh's positions are moved before they are drawn: `x + x_add`, `y * y_mul + y_add`. The identity is `{0, 1, 0}`; a display buffer whose rows are not 64 bytes apart is drawn as two
+/// surfaces of every other row, each with `y_mul` 0.5 and the `y_add` that keeps the pixel centres on the buffer's rows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transform {
+    pub x_add: f32,
+    pub y_mul: f32,
+    pub y_add: f32,
+}
+
 /// A linear RGBA8 image used as a texture: the source of a [`Pipeline3d::blit_rect`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Source {
@@ -76,8 +94,8 @@ pub struct Source {
     pub height: u32,
 }
 
-/// The six shaders' binaries (768 bytes): copy them to the address in [`Pipeline3d::shaders`].
-pub fn shader_image() -> &'static [u32; 192] {
+/// The seven shaders' binaries (896 bytes): copy them to the address in [`Pipeline3d::shaders`].
+pub fn shader_image() -> &'static [u32; 224] {
     &SHADERS
 }
 
@@ -98,6 +116,7 @@ enum Shaders {
     Clear,
     Blit,
     Triangle,
+    Mesh,
 }
 
 struct Bases {
@@ -106,6 +125,7 @@ struct Bases {
     global: u64,
     dst: u64,
     tex: u64,
+    verts: u64,
 }
 
 fn fill_holes(words: &mut [u32], holes: &[(usize, Hole)], b: &Bases) {
@@ -118,6 +138,7 @@ fn fill_holes(words: &mut [u32], holes: &[(usize, Hole)], b: &Bases) {
             Hole::Global | Hole::GlobalSeqno => b.global,
             Hole::Dst => b.dst,
             Hole::Tex => b.tex,
+            Hole::Verts => b.verts,
             // an empty amble: Turnip's bin preamble belongs to its renderpass path, which this does not use
             Hole::Preamble => 0,
             Hole::Src => unreachable!("the source address is only in the texture block"),
@@ -207,12 +228,14 @@ fn check(dst: &Target, r: &Rect) -> Result<(), Error> {
 
 impl Pipeline3d {
     fn bases(&self, shaders: Shaders, dst: u64) -> Bases {
-        let n = match shaders {
-            Shaders::Clear => 0,
-            Shaders::Blit => 2,
-            Shaders::Triangle => 4,
+        // (the shader image: clear vs, fs; blit vs, fs; triangle vs, fs; mesh vs, which shares the triangle's fs)
+        let (vs, fs) = match shaders {
+            Shaders::Clear => (0, 1),
+            Shaders::Blit => (2, 3),
+            Shaders::Triangle => (4, 5),
+            Shaders::Mesh => (6, 5),
         };
-        Bases { vs: self.shaders + 128 * n, fs: self.shaders + 128 * (n + 1), global: self.global, dst, tex: self.texture }
+        Bases { vs: self.shaders + 128 * vs, fs: self.shaders + 128 * fs, global: self.global, dst, tex: self.texture, verts: 0 }
     }
 
     /// The static state of the 3D pipeline (`tu6_init_hw`): once at the start of a batch of 3D work, and again after anything else (the 2D engine) has touched the registers.
@@ -278,6 +301,53 @@ impl Pipeline3d {
         }
         for w in TEARDOWN {
             c.put(w);
+        }
+        c.event_ts(event::PC_CCU_FLUSH_COLOR_TS, scratch.addr + CCU_FLUSH_OFFSET, seq);
+        c.event_ts(event::CACHE_FLUSH_TS, scratch.addr + CACHE_FLUSH_OFFSET, seq);
+        c.event_ts(event::CACHE_FLUSH_TS, scratch.addr + COMPLETION_OFFSET, seq);
+        c.words().map(|_| ())
+    }
+
+    /// Draw `count` vertices (a multiple of 3) of a triangle list that the GPU reads from `verts` (each [`VERTEX_BYTES`] bytes, see [`vertex_words`]; a multiple of 4 as an address) into `dst`,
+    /// colours interpolated between the corners, combined with what is in `dst` by `blend`. The positions go through `t` first. Nothing outside `clip` (in `dst`'s pixels) is written, however wrong
+    /// the vertices are. The vertex data must be in memory the GPU reads coherently (the driver cleans it before).
+    #[allow(clippy::too_many_arguments)]
+    pub fn mesh<const N: usize>(&self, c: &mut CmdBuf<N>, scratch: &Scratch, seq: u32, dst: &Target, clip: Rect, verts: u64, count: u32, t: Transform, blend: Blend) -> Result<(), Error> {
+        check_target(dst)?;
+        let width = (dst.pitch / 4).min(0x4000);
+        if clip.w == 0 || clip.h == 0 || clip.x + clip.w > width || clip.y + clip.h > dst.height.min(0x4000) {
+            return Err(Error::Rect);
+        }
+        if !verts.is_multiple_of(4) {
+            return Err(Error::Address);
+        }
+        if count == 0 || !count.is_multiple_of(3) || count > 0xFFFF || ![t.x_add, t.y_mul, t.y_add].iter().all(|v| v.is_finite()) {
+            return Err(Error::Rect);
+        }
+        self.start(c);
+        let mut b = self.bases(Shaders::Mesh, dst.addr);
+        b.verts = verts;
+        let mut w = SETUP_MESH;
+        fill_holes(&mut w, &SETUP_MESH_HOLES, &b);
+        w[MESH_SIZE_AT] = count * VERTEX_BYTES;
+        w[MESH_STRIDE_AT] = VERTEX_BYTES;
+        for v in w {
+            c.put(v);
+        }
+        put_blend(c, blend);
+        // the window scissor: GRAS_SC_WINDOW_SCISSOR_TL and BR (the setup left it at the largest)
+        c.put(pkt4(0x80f0, 2));
+        c.put(clip.x | clip.y << 16);
+        c.put((clip.x + clip.w - 1) | (clip.y + clip.h - 1) << 16);
+        put_dst(c, dst, &b);
+        load_consts(c, CP_LOAD_STATE6_GEOM, SB6_VS_SHADER, &[t.x_add.to_bits(), t.y_mul.to_bits(), t.y_add.to_bits(), 0]);
+        let mut d = DRAW_MESH;
+        d[3] = count;
+        for v in d {
+            c.put(v);
+        }
+        for v in TEARDOWN {
+            c.put(v);
         }
         c.event_ts(event::PC_CCU_FLUSH_COLOR_TS, scratch.addr + CCU_FLUSH_OFFSET, seq);
         c.event_ts(event::CACHE_FLUSH_TS, scratch.addr + CACHE_FLUSH_OFFSET, seq);
@@ -541,6 +611,61 @@ mod tests {
         v = TRI;
         v[0].x = 20000.0;
         assert_eq!(tri(&v, Blend::None), Err(Error::Rect));
+    }
+
+    const CLIP: Rect = Rect { x: 10, y: 20, w: 100, h: 200 };
+    const IDENT: Transform = Transform { x_add: 0.0, y_mul: 1.0, y_add: 0.0 };
+
+    fn mesh(verts: u64, count: u32, clip: Rect, t: Transform, blend: Blend) -> Result<Vec<u32>, Error> {
+        let mut c: CmdBuf<1024> = CmdBuf::new();
+        P.mesh(&mut c, &SCRATCH, 5, &DST, clip, verts, count, t, blend)?;
+        Ok(c.words().unwrap().to_vec())
+    }
+
+    #[test]
+    fn a_vertex_is_twelve_bytes_position_then_colour() {
+        let v = Vertex { x: 1.5, y: -2.0, rgba: [1.0, 0.5, 0.0, 2.0] };
+        assert_eq!(vertex_words(&v), [1.5f32.to_bits(), (-2.0f32).to_bits(), 0xFF | 0x80 << 8 | 0xFF << 24]);
+        assert_eq!(VERTEX_BYTES, 12);
+    }
+
+    #[test]
+    fn a_mesh_has_the_vertex_buffer_the_scissor_the_transform_and_the_count() {
+        let w = mesh(0x0000_0007_1000_0040, 30, CLIP, Transform { x_add: 3.0, y_mul: 0.5, y_add: 0.25 }, Blend::None).unwrap();
+        assert_eq!(at(&w, 0x0000_0007_1000_0040), 1, "the vertex buffer's address, once");
+        let i = INIT.len() + MESH_SIZE_AT;
+        assert_eq!(w[i], 360, "30 vertices of 12 bytes");
+        assert_eq!(w[INIT.len() + MESH_STRIDE_AT], 12);
+        assert_eq!(at(&w, P.shaders + 128 * 6), 2, "the mesh vertex shader");
+        assert_eq!(at(&w, P.shaders + 128 * 5), 2, "the triangle's fragment shader");
+        // the scissor is after the setup and has the clip's corners
+        let k = w.iter().rposition(|&v| v == pkt4(0x80f0, 2)).unwrap();
+        assert_eq!(&w[k + 1..k + 3], &[10 | 20 << 16, 109 | 219 << 16]);
+        // one vec4 of constants, then the draw of 30 vertices
+        let c = w.iter().position(|&v| v == pkt7(CP_LOAD_STATE6_GEOM, 3 + 4)).unwrap();
+        assert_eq!(&w[c + 4..c + 8], &[3.0f32.to_bits(), 0.5f32.to_bits(), 0.25f32.to_bits(), 0]);
+        assert_eq!(&w[c + 8..c + 12], &[DRAW_MESH[0], DRAW_MESH[1], DRAW_MESH[2], 30]);
+        assert_eq!(&w[c + 12..c + 14], &TEARDOWN);
+        assert_eq!(w.iter().filter(|&&v| matches!(v >> 16, 0x1111 | 0x2222 | 0x3333 | 0x4444 | 0x7777 | 0x8888 | 0x9999 | 0xAAAA)).count(), 0, "no marker is left");
+        assert_eq!(DRAW_MESH[1], DRAW_TRI[1], "a triangle list, as for the triangle");
+        // blending is the same words as for the rectangle
+        let o = mesh(0x1000_0040, 3, CLIP, IDENT, Blend::Over).unwrap();
+        let at_b = INIT.len() + SETUP_MESH.len();
+        assert_eq!(&o[at_b..at_b + BLEND_OVER.len()], &BLEND_OVER);
+    }
+
+    #[test]
+    fn a_mesh_refuses_what_cannot_be_drawn_safely() {
+        assert!(mesh(0x1000_0040, 3, CLIP, IDENT, Blend::None).is_ok());
+        assert_eq!(mesh(0x1000_0042, 3, CLIP, IDENT, Blend::None), Err(Error::Address));
+        assert_eq!(mesh(0x1000_0040, 4, CLIP, IDENT, Blend::None), Err(Error::Rect), "not a multiple of three");
+        assert_eq!(mesh(0x1000_0040, 0, CLIP, IDENT, Blend::None), Err(Error::Rect));
+        assert_eq!(mesh(0x1000_0040, 0x10002, CLIP, IDENT, Blend::None), Err(Error::Rect), "more than 65535");
+        // the clip must be inside the target (4352-byte rows of 1088 pixels, 2340 rows)
+        assert_eq!(mesh(0x1000_0040, 3, Rect { x: 1050, y: 0, w: 100, h: 10 }, IDENT, Blend::None), Err(Error::Rect));
+        assert_eq!(mesh(0x1000_0040, 3, Rect { x: 0, y: 2335, w: 10, h: 10 }, IDENT, Blend::None), Err(Error::Rect));
+        assert_eq!(mesh(0x1000_0040, 3, Rect { x: 0, y: 0, w: 0, h: 10 }, IDENT, Blend::None), Err(Error::Rect));
+        assert_eq!(mesh(0x1000_0040, 3, CLIP, Transform { x_add: f32::NAN, y_mul: 1.0, y_add: 0.0 }, Blend::None), Err(Error::Rect));
     }
 
     #[test]

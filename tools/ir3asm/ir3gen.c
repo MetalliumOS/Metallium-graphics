@@ -67,6 +67,29 @@ static nir_shader *build_tri_vs(void) {
    return b->shader;
 }
 
+// A mesh: the vertex shader takes a position (vec2, pixels) and a colour (vec4) from the vertex buffer and passes the colour on; its fragment shader is the triangle's.
+static nir_shader *build_mesh_vs(void) {
+   nir_builder _b = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, NULL, "mesh vs");
+   nir_builder *b = &_b;
+   b->shader->info.internal = true;
+   nir_variable *in_pos = nir_variable_create(b->shader, nir_var_shader_in, glsl_vec_type(2), "pos");
+   in_pos->data.location = VERT_ATTRIB_GENERIC0;
+   nir_variable *in_col = nir_variable_create(b->shader, nir_var_shader_in, glsl_vec4_type(), "color");
+   in_col->data.location = VERT_ATTRIB_GENERIC1;
+   nir_variable *out_pos = nir_variable_create(b->shader, nir_var_shader_out, glsl_vec4_type(), "gl_Position");
+   out_pos->data.location = VARYING_SLOT_POS;
+   nir_variable *out_col = nir_variable_create(b->shader, nir_var_shader_out, glsl_vec4_type(), "color");
+   out_col->data.location = VARYING_SLOT_VAR0;
+   // the position is moved and squeezed by three constants: x + c.x, y * c.y + c.z (a buffer whose rows are not a multiple of 64 bytes apart is drawn as two surfaces of every other row)
+   nir_def *k = load_const(b, 0, 4);
+   nir_def *xy = nir_load_var(b, in_pos);
+   nir_def *x = nir_fadd(b, nir_channel(b, xy, 0), nir_channel(b, k, 0));
+   nir_def *y = nir_fadd(b, nir_fmul(b, nir_channel(b, xy, 1), nir_channel(b, k, 1)), nir_channel(b, k, 2));
+   nir_store_var(b, out_pos, nir_vec4(b, x, y, nir_imm_float(b, 0.0), nir_imm_float(b, 1.0)), 0xf);
+   nir_store_var(b, out_col, nir_load_var(b, in_col), 0xf);
+   return b->shader;
+}
+
 static nir_shader *build_tri_fs(void) {
    nir_builder _b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, NULL, "triangle fs");
    nir_builder *b = &_b;
