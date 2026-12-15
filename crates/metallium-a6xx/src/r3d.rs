@@ -27,6 +27,8 @@ const CP_SET_AMBLE: u32 = 85;
 pub struct Pipeline3d {
     /// The GPU address of the shader image ([`shader_image`], 768 bytes): a multiple of 128.
     pub shaders: u64,
+    /// Whether every operation starts with the static state ([`Pipeline3d::init`]). Off, the caller has emitted it once and nothing (the 2D engine, another client's commands) has touched the registers since.
+    pub with_init: bool,
     /// The GPU address of 80 bytes the driver fills with [`texture_block`] before a [`Pipeline3d::blit_rect`]: a multiple of 64.
     pub texture: u64,
     /// The GPU address of a page the pipeline's static state points at (the border-colour table): a multiple of 128, at least 0x600 bytes of valid memory.
@@ -218,6 +220,12 @@ impl Pipeline3d {
         put_section(c, &INIT, &INIT_HOLES, &self.bases(Shaders::Clear, 0));
     }
 
+    fn start<const N: usize>(&self, c: &mut CmdBuf<N>) {
+        if self.with_init {
+            self.init(c);
+        }
+    }
+
     /// Fill `r` of `dst` with `rgba` (floats 0..1, converted by the pipeline to the target's 8-bit unorm). Everything from the state to the cache flush; `seq` is written to
     /// `scratch`'s completion word when the pixels are in memory.
     pub fn fill_rect<const N: usize>(&self, c: &mut CmdBuf<N>, scratch: &Scratch, seq: u32, dst: &Target, r: Rect, rgba: [f32; 4]) -> Result<(), Error> {
@@ -228,7 +236,7 @@ impl Pipeline3d {
     #[allow(clippy::too_many_arguments)]
     pub fn fill_rect_blend<const N: usize>(&self, c: &mut CmdBuf<N>, scratch: &Scratch, seq: u32, dst: &Target, r: Rect, rgba: [f32; 4], blend: Blend) -> Result<(), Error> {
         check(dst, &r)?;
-        self.init(c);
+        self.start(c);
         let b = self.bases(Shaders::Clear, dst.addr);
         put_section(c, &SETUP, &SETUP_HOLES, &b);
         put_blend(c, blend);
@@ -251,7 +259,7 @@ impl Pipeline3d {
                 return Err(Error::Rect);
             }
         }
-        self.init(c);
+        self.start(c);
         let b = self.bases(Shaders::Triangle, dst.addr);
         put_section(c, &SETUP_TRI, &SETUP_TRI_HOLES, &b);
         put_blend(c, blend);
@@ -288,7 +296,7 @@ impl Pipeline3d {
         if src_xy.0 + r.w > src.width || src_xy.1 + r.h > src.height || src.width > 0x3FFF || src.height > 0x3FFF {
             return Err(Error::Rect);
         }
-        self.init(c);
+        self.start(c);
         let b = self.bases(Shaders::Blit, dst.addr);
         put_section(c, &SETUP_BLIT, &SETUP_BLIT_HOLES, &b);
         put_blend(c, blend);
@@ -308,7 +316,7 @@ mod tests {
     use crate::cmd::pkt4;
     use std::vec::Vec;
 
-    const P: Pipeline3d = Pipeline3d { shaders: 0x0000_0001_2345_6000, texture: 0x0000_0005_0000_0a00, global: 0x0000_0002_0000_8000 };
+    const P: Pipeline3d = Pipeline3d { shaders: 0x0000_0001_2345_6000, texture: 0x0000_0005_0000_0a00, with_init: true, global: 0x0000_0002_0000_8000 };
     const SCRATCH: Scratch = Scratch { addr: 0x0000_0003_0000_1000 };
     const DST: Target = Target { addr: 0x0000_0004_8765_0000, pitch: 4352, height: 2340 };
 
