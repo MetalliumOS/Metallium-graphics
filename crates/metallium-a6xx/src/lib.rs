@@ -5,7 +5,7 @@
 //! the host.
 //!
 //! What it can do so far: the packet headers the command processor reads (`pkt4`, `pkt7`), a fixed-size command buffer ([`CmdBuf`]), the 2D
-//! engine's solid fill and copy ([`fill`], [`copy`]), and the arithmetic for drawing into a buffer whose rows are not a multiple of 64 bytes
+//! engine's solid fill and copy ([`fill`], [`copy`]), a rectangle drawn with the 3D pipeline ([`Pipeline3d`]), and the arithmetic for drawing into a buffer whose rows are not a multiple of 64 bytes
 //! apart ([`row_groups`]).
 //!
 //! The register numbers, the order of the writes and the values come from Mesa's freedreno driver (MIT): see `PROVENANCE.md`.
@@ -13,11 +13,14 @@
 
 mod blit2d;
 mod cmd;
+mod r3d;
+mod r3d_words;
 mod ring;
 mod rows;
 
 pub use blit2d::{copy, fill, Scratch, COMPLETION_OFFSET};
 pub use cmd::{event, op, pkt4, pkt7, CmdBuf};
+pub use r3d::{shader_image, Pipeline3d, Target};
 pub use ring::{place, Place};
 pub use rows::{row_groups, Group};
 

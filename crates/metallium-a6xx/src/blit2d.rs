@@ -20,8 +20,8 @@ pub struct Scratch {
 
 /// Where the completion word is, from [`Scratch::addr`]. Each operation ends by writing its `seq` there; a driver polls for it.
 pub const COMPLETION_OFFSET: u64 = 64;
-const CCU_FLUSH_OFFSET: u64 = 16;
-const CACHE_FLUSH_OFFSET: u64 = 24;
+pub(crate) const CCU_FLUSH_OFFSET: u64 = 16;
+pub(crate) const CACHE_FLUSH_OFFSET: u64 = 24;
 
 fn check(dst: &Surface, r: &Rect) -> Result<(), Error> {
     if !dst.pitch.is_multiple_of(64) || dst.pitch == 0 || dst.pitch >> 6 > 0xFFFF {

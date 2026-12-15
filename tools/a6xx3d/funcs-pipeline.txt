@@ -1,0 +1,10 @@
+tu_pipeline.cc	^enum tu_geom_consts_type	};
+tu_pipeline.cc	^tu6_emit_const\b
+tu_pipeline.cc	^tu6_vpc_varying_mode\b
+tu_pipeline.cc	^struct xs_config \{	};
+tu_pipeline.cc	^static const xs_config<CHIP> xs_configs\[\]	};
+tu_pipeline.cc	^tu6_emit_xs_config\b
+tu_pipeline.cc	^tu6_emit_vpc_varying_modes\b
+tu_pipeline.cc	^tu6_emit_link_map\b
+tu_pipeline.cc	^tu6_setup_streamout\b
+tu_pipeline.cc	^tu6_emit_vpc\b

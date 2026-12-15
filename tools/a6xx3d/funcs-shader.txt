@@ -1,0 +1,13 @@
+tu_shader.cc	^tu_xs_get_immediates_packet_size_dwords\b
+tu_shader.cc	^static const struct xs_config \{	};
+tu_shader.cc	^tu6_emit_vfd_dest\b
+tu_shader.cc	^tu6_tex_opc_to_prefetch_cmd\b
+tu_shader.cc	^tu6_emit_fs_inputs\b
+tu_shader.cc	^tu6_emit_fs_outputs\b
+tu_shader.cc	^primitive_to_tess\b
+tu_shader.cc	^tu6_emit_xs\(
+tu_shader.cc	^tu6_emit_vs\b
+tu_shader.cc	^tu6_emit_hs\b
+tu_shader.cc	^tu6_emit_ds\b
+tu_shader.cc	^tu6_emit_gs\b
+tu_shader.cc	^tu6_emit_fs\b

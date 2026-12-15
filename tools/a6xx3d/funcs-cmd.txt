@@ -1,0 +1,10 @@
+tu_cmd_buffer.cc	^tu_emit_raw_event_write\b
+tu_cmd_buffer.cc	^tu_emit_event_write\b
+tu_cmd_buffer.cc	^tu6_init_static_regs\b
+tu_cmd_buffer.cc	^emit_rb_ccu_cntl\b
+tu_cmd_buffer.cc	^tu_disable_draw_states\b
+tu_cmd_buffer.cc	^tu6_emit_flushes\b
+tu_cmd_buffer.cc	^tu_emit_cache_flush_ccu\b
+tu_cmd_buffer.cc	^tu6_emit_window_scissor\b
+tu_cmd_buffer.cc	^tu6_emit_msaa\b
+tu_cmd_buffer.cc	^tu6_init_hw\b
