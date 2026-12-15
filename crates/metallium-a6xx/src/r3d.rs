@@ -25,7 +25,7 @@ const CP_SET_AMBLE: u32 = 85;
 /// Where the shaders, the global page and the texture block are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pipeline3d {
-    /// The GPU address of the shader image ([`shader_image`], 512 bytes): a multiple of 128.
+    /// The GPU address of the shader image ([`shader_image`], 768 bytes): a multiple of 128.
     pub shaders: u64,
     /// The GPU address of 80 bytes the driver fills with [`texture_block`] before a [`Pipeline3d::blit_rect`]: a multiple of 64.
     pub texture: u64,
@@ -55,6 +55,14 @@ pub struct Target {
     pub height: u32,
 }
 
+/// A corner of a triangle: a position in target pixels (the origin is the target's first pixel, y down) and a colour (floats 0..1) that is interpolated across the triangle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vertex {
+    pub x: f32,
+    pub y: f32,
+    pub rgba: [f32; 4],
+}
+
 /// A linear RGBA8 image used as a texture: the source of a [`Pipeline3d::blit_rect`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Source {
@@ -66,8 +74,8 @@ pub struct Source {
     pub height: u32,
 }
 
-/// The four shaders' binaries (512 bytes): copy them to the address in [`Pipeline3d::shaders`].
-pub fn shader_image() -> &'static [u32; 128] {
+/// The six shaders' binaries (768 bytes): copy them to the address in [`Pipeline3d::shaders`].
+pub fn shader_image() -> &'static [u32; 192] {
     &SHADERS
 }
 
@@ -81,6 +89,13 @@ pub fn texture_block(src: &Source) -> [u32; 20] {
     t[4] = src.addr as u32;
     t[5] = (src.addr >> 32) as u32;
     t
+}
+
+#[derive(Clone, Copy)]
+enum Shaders {
+    Clear,
+    Blit,
+    Triangle,
 }
 
 struct Bases {
@@ -166,13 +181,21 @@ fn finish<const N: usize>(c: &mut CmdBuf<N>, scratch: &Scratch, seq: u32) -> Res
     c.words().map(|_| ())
 }
 
-fn check(dst: &Target, r: &Rect) -> Result<(), Error> {
+fn check_target(dst: &Target) -> Result<(), Error> {
     if dst.pitch == 0 || !dst.pitch.is_multiple_of(64) || dst.pitch >> 6 > 0xFFFF {
         return Err(Error::Pitch);
     }
     if !dst.addr.is_multiple_of(64) {
         return Err(Error::Address);
     }
+    if dst.height == 0 {
+        return Err(Error::Rect);
+    }
+    Ok(())
+}
+
+fn check(dst: &Target, r: &Rect) -> Result<(), Error> {
+    check_target(dst)?;
     // (the vertex shader takes positions as floats; the window scissor Turnip sets is 0x3fff)
     if r.w == 0 || r.h == 0 || r.x + r.w > 0x3FFF || r.y + r.h > 0x3FFF || r.y + r.h > dst.height || dst.height == 0 {
         return Err(Error::Rect);
@@ -181,14 +204,18 @@ fn check(dst: &Target, r: &Rect) -> Result<(), Error> {
 }
 
 impl Pipeline3d {
-    fn bases(&self, clear: bool, dst: u64) -> Bases {
-        let (vs, fs) = if clear { (self.shaders, self.shaders + 128) } else { (self.shaders + 256, self.shaders + 384) };
-        Bases { vs, fs, global: self.global, dst, tex: self.texture }
+    fn bases(&self, shaders: Shaders, dst: u64) -> Bases {
+        let n = match shaders {
+            Shaders::Clear => 0,
+            Shaders::Blit => 2,
+            Shaders::Triangle => 4,
+        };
+        Bases { vs: self.shaders + 128 * n, fs: self.shaders + 128 * (n + 1), global: self.global, dst, tex: self.texture }
     }
 
     /// The static state of the 3D pipeline (`tu6_init_hw`): once at the start of a batch of 3D work, and again after anything else (the 2D engine) has touched the registers.
     pub fn init<const N: usize>(&self, c: &mut CmdBuf<N>) {
-        put_section(c, &INIT, &INIT_HOLES, &self.bases(true, 0));
+        put_section(c, &INIT, &INIT_HOLES, &self.bases(Shaders::Clear, 0));
     }
 
     /// Fill `r` of `dst` with `rgba` (floats 0..1, converted by the pipeline to the target's 8-bit unorm). Everything from the state to the cache flush; `seq` is written to
@@ -202,7 +229,7 @@ impl Pipeline3d {
     pub fn fill_rect_blend<const N: usize>(&self, c: &mut CmdBuf<N>, scratch: &Scratch, seq: u32, dst: &Target, r: Rect, rgba: [f32; 4], blend: Blend) -> Result<(), Error> {
         check(dst, &r)?;
         self.init(c);
-        let b = self.bases(true, dst.addr);
+        let b = self.bases(Shaders::Clear, dst.addr);
         put_section(c, &SETUP, &SETUP_HOLES, &b);
         put_blend(c, blend);
         load_consts(c, CP_LOAD_STATE6_FRAG, SB6_FS_SHADER, &rgba.map(f32::to_bits));
@@ -212,6 +239,42 @@ impl Pipeline3d {
         let (x0, y0, x1, y1) = (r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32);
         load_consts(c, CP_LOAD_STATE6_GEOM, SB6_VS_SHADER, &[x0.to_bits(), y0.to_bits(), 0, 0, x1.to_bits(), y1.to_bits(), 0, 0]);
         finish(c, scratch, seq)
+    }
+
+    /// Draw the triangle `v` into `dst`, colours interpolated between its corners, combined with what is in `dst` by `blend` (the interpolated alpha). Positions are in pixels of
+    /// `dst`; a pixel is covered by the usual rules (its centre inside; top-left edges owned). Both orientations are drawn.
+    pub fn triangle<const N: usize>(&self, c: &mut CmdBuf<N>, scratch: &Scratch, seq: u32, dst: &Target, v: &[Vertex; 3], blend: Blend) -> Result<(), Error> {
+        check_target(dst)?;
+        for p in v {
+            // (the window scissor Turnip sets is 0x3fff pixels; a NaN fails both comparisons)
+            if !(p.x >= 0.0 && p.x <= 16383.0 && p.y >= 0.0 && p.y <= dst.height.min(16383) as f32) {
+                return Err(Error::Rect);
+            }
+        }
+        self.init(c);
+        let b = self.bases(Shaders::Triangle, dst.addr);
+        put_section(c, &SETUP_TRI, &SETUP_TRI_HOLES, &b);
+        put_blend(c, blend);
+        put_dst(c, dst, &b);
+        let mut k = [0u32; 24];
+        for (i, p) in v.iter().enumerate() {
+            k[8 * i] = p.x.to_bits();
+            k[8 * i + 1] = p.y.to_bits();
+            for j in 0..4 {
+                k[8 * i + 4 + j] = p.rgba[j].to_bits();
+            }
+        }
+        load_consts(c, CP_LOAD_STATE6_GEOM, SB6_VS_SHADER, &k);
+        for w in DRAW_TRI {
+            c.put(w);
+        }
+        for w in TEARDOWN {
+            c.put(w);
+        }
+        c.event_ts(event::PC_CCU_FLUSH_COLOR_TS, scratch.addr + CCU_FLUSH_OFFSET, seq);
+        c.event_ts(event::CACHE_FLUSH_TS, scratch.addr + CACHE_FLUSH_OFFSET, seq);
+        c.event_ts(event::CACHE_FLUSH_TS, scratch.addr + COMPLETION_OFFSET, seq);
+        c.words().map(|_| ())
     }
 
     /// Copy the `r.w` x `r.h` pixels at `src_xy` of `src` to `r` of `dst` by drawing a textured rectangle (the source is sampled with nearest filtering, so this is a copy), combined with
@@ -226,7 +289,7 @@ impl Pipeline3d {
             return Err(Error::Rect);
         }
         self.init(c);
-        let b = self.bases(false, dst.addr);
+        let b = self.bases(Shaders::Blit, dst.addr);
         put_section(c, &SETUP_BLIT, &SETUP_BLIT_HOLES, &b);
         put_blend(c, blend);
         put_section(c, &SRC, &SRC_HOLES, &b);
@@ -414,6 +477,62 @@ mod tests {
         assert_eq!(go(SRC, (0, 300)), Err(Error::Rect), "300 rows from y 300 do not fit in 512");
         assert_eq!(go(Source { pitch: 1000, ..SRC }, (0, 0)), Err(Error::Pitch));
         assert_eq!(go(Source { addr: SRC.addr + 8, ..SRC }, (0, 0)), Err(Error::Address));
+    }
+
+    const TRI: [Vertex; 3] = [
+        Vertex { x: 66.0, y: 2.0, rgba: [1.0, 0.0, 0.0, 1.0] },
+        Vertex { x: 126.0, y: 2.0, rgba: [0.0, 1.0, 0.0, 1.0] },
+        Vertex { x: 66.0, y: 22.0, rgba: [0.0, 0.0, 1.0, 0.5] },
+    ];
+
+    fn tri(v: &[Vertex; 3], blend: Blend) -> Result<Vec<u32>, Error> {
+        let mut c: CmdBuf<1024> = CmdBuf::new();
+        P.triangle(&mut c, &SCRATCH, 5, &DST, v, blend)?;
+        Ok(c.words().unwrap().to_vec())
+    }
+
+    #[test]
+    fn a_triangle_has_its_shaders_its_vertices_and_a_three_vertex_trilist() {
+        let w = tri(&TRI, Blend::None).unwrap();
+        assert_eq!(at(&w, P.shaders + 512), 2, "triangle vertex shader");
+        assert_eq!(at(&w, P.shaders + 640), 2, "triangle fragment shader");
+        assert_eq!(at(&w, DST.addr), 1);
+        assert_eq!(w.iter().filter(|&&v| matches!(v >> 16, 0x1111 | 0x2222 | 0x3333 | 0x4444 | 0x7777 | 0x8888 | 0x9999)).count(), 0, "no marker is left");
+        // six vec4 of constants, inline: Turnip's header with the source changed
+        let i = w.iter().position(|&v| v == pkt7(CP_LOAD_STATE6_GEOM, 3 + 24)).unwrap();
+        assert_eq!(w[i + 1], TRI_CONST_PKT[1] & !(3 << 16));
+        let f = |v: f32| v.to_bits();
+        assert_eq!(&w[i + 4..i + 12], &[f(66.0), f(2.0), 0, 0, f(1.0), f(0.0), f(0.0), f(1.0)]);
+        assert_eq!(&w[i + 12..i + 20], &[f(126.0), f(2.0), 0, 0, f(0.0), f(1.0), f(0.0), f(1.0)]);
+        assert_eq!(&w[i + 20..i + 28], &[f(66.0), f(22.0), 0, 0, f(0.0), f(0.0), f(1.0), f(0.5)]);
+        // the draw: TRILIST (4) instead of RECTLIST (8), three vertices
+        let d = w.iter().position(|&v| v == DRAW_TRI[0]).unwrap();
+        assert_eq!(&w[d..d + 4], &DRAW_TRI);
+        assert_eq!(DRAW_TRI[1] & 0x3f, 4);
+        assert_eq!(DRAW_TRI[3], 3);
+        assert_eq!(DRAW[1] & 0x3f, 8);
+        assert_eq!(&w[d + 4..d + 6], &TEARDOWN);
+        // blending is the same words as for the rectangle, after the setup
+        let o = tri(&TRI, Blend::Over).unwrap();
+        let at_b = INIT.len() + SETUP_TRI.len();
+        assert_eq!(&o[at_b..at_b + BLEND_OVER.len()], &BLEND_OVER);
+    }
+
+    #[test]
+    fn a_triangle_refuses_what_is_not_on_the_target() {
+        let mut v = TRI;
+        assert!(tri(&v, Blend::None).is_ok());
+        v[1].x = f32::NAN;
+        assert_eq!(tri(&v, Blend::None), Err(Error::Rect));
+        v = TRI;
+        v[2].y = 2341.0;
+        assert_eq!(tri(&v, Blend::None), Err(Error::Rect), "below the last row");
+        v = TRI;
+        v[0].x = -1.0;
+        assert_eq!(tri(&v, Blend::None), Err(Error::Rect));
+        v = TRI;
+        v[0].x = 20000.0;
+        assert_eq!(tri(&v, Blend::None), Err(Error::Rect));
     }
 
     #[test]

@@ -5,6 +5,8 @@
 
 extern "C" nir_shader *build_clear_vs(void);
 extern "C" nir_shader *build_clear_fs(unsigned mrts);
+extern "C" nir_shader *build_tri_vs(void);
+extern "C" nir_shader *build_tri_fs(void);
 
 #define A6XX_CHIP A6XX
 // helpers Turnip has elsewhere
@@ -36,6 +38,18 @@ using shader::tu6_emit_xs; using shader::tu6_emit_vs; using shader::tu6_emit_hs;
 #define blit_base_format blit_base_format_fixed_t
 template <chip CHIP> static enum a6xx_format blit_base_format_fixed_t(enum pipe_format, bool, bool) { return FMT6_8_8_8_8_UNORM; }
 #include "blit.inc"
+#undef blit_base_format
+}
+
+namespace tri {
+using blit::r3d_type; using blit::r3d_blit_param; using blit::fixup_dst_format; using blit::tu6_emit_blit_consts_load;
+using blit::R3D_CLEAR; using blit::R3D_BLIT; using blit::R3D_COPY_HALF; using blit::R3D_Z_SCALE; using blit::R3D_DST_GMEM; using blit::R3D_COPY;
+using cmd::tu6_emit_flushes; using cmd::tu_emit_event_write; using cmd::tu_emit_raw_event_write; using cmd::tu_emit_cache_flush_ccu; using cmd::tu6_emit_window_scissor; using cmd::tu6_emit_msaa;
+using pipeline::tu6_emit_xs_config; using pipeline::tu6_emit_vpc;
+using shader::tu6_emit_xs; using shader::tu6_emit_vs; using shader::tu6_emit_hs; using shader::tu6_emit_ds; using shader::tu6_emit_gs; using shader::tu6_emit_fs;
+#define blit_base_format blit_base_format_fixed_t
+template <chip CHIP> static enum a6xx_format blit_base_format_fixed_t(enum pipe_format, bool, bool) { return FMT6_8_8_8_8_UNORM; }
+#include "tri.inc"
 #undef blit_base_format
 }
 
@@ -162,6 +176,42 @@ int main() {
       emit_bin("bfs", dev.global_shader_variants[GLOBAL_SH_FS_BLIT]);
       printf("TEXFIELDS w_shift %d h_shift %d pitch_shift %d\n", A6XX_TEX_CONST_1_WIDTH__SHIFT, A6XX_TEX_CONST_1_HEIGHT__SHIFT, A6XX_TEX_CONST_2_PITCH__SHIFT);
       printf("TEXFIELDS w_mask 0x%x h_mask 0x%x pitch_mask 0x%x\n", A6XX_TEX_CONST_1_WIDTH__MASK, A6XX_TEX_CONST_1_HEIGHT__MASK, A6XX_TEX_CONST_2_PITCH__MASK);
+      g_cmd = &cmd;
+   }
+   // ---- a triangle: the blit state without the rectangle's varying overrides, three vertices from constants, TRIANGLELIST
+   {
+      struct tu_cmd_buffer c3 = {}; g_cmd = &c3; c3.device = &dev;
+      dev.global_shader_variants[GLOBAL_SH_VS_BLIT] = compile(c, build_tri_vs(), 6);
+      dev.global_shader_variants[GLOBAL_SH_FS_BLIT] = compile(c, build_tri_fs(), 0);
+      struct tu_cs s; s.device = &dev;
+      cmd::tu6_init_hw<A6XX>(&c3, &s);
+      size_t t_init = s.len();
+      tri::r3d_setup_tri<A6XX>(&c3, &s, PIPE_FORMAT_R8G8B8A8_UNORM, PIPE_FORMAT_R8G8B8A8_UNORM, 1, 0, false, false, VK_SAMPLE_COUNT_1_BIT);
+      size_t t_setup = s.len();
+      {
+         uint32_t pitch = 0x1080, layer = 0x1000;
+         tu_cs_emit_regs(&s, A6XX_RB_MRT_BUF_INFO(0, .color_format = FMT6_8_8_8_8_UNORM, .color_tile_mode = TILE6_LINEAR, .color_swap = WZYX),
+                         A6XX_RB_MRT_PITCH(0, pitch), A6XX_RB_MRT_ARRAY_PITCH(0, layer), A6XX_RB_MRT_BASE(0, .qword = 0x4444000000000000ull), A6XX_RB_MRT_BASE_GMEM(0));
+         tu_cs_emit_pkt4(&s, REG_A6XX_RB_MRT_FLAG_BUFFER(0), 3);
+         tu_cs_emit_qw(&s, 0); tu_cs_emit(&s, 0);
+         tu_cs_emit_regs(&s, A6XX_GRAS_LRZ_MRT_BUF_INFO_0(.color_format = FMT6_8_8_8_8_UNORM));
+         tu_cs_emit_regs(&s, A6XX_RB_RENDER_CNTL(.flag_mrts = false));
+         tu_cs_emit_regs(&s, A7XX_GRAS_SU_RENDER_CNTL());
+      }
+      size_t t_dst = s.len();
+      const float verts[24] = { 10, 20, 0, 0, 1, 0, 0, 1,   110, 20, 0, 0, 0, 1, 0, 1,   10, 120, 0, 0, 0, 0, 1, 1 };
+      blit::tu6_emit_blit_consts_load(&c3, &s, CP_LOAD_STATE6_GEOM, SB6_VS_SHADER, 0, verts, 6);
+      // r3d_run with three vertices of a TRIANGLELIST
+      tu_cs_emit_pkt7(&s, CP_DRAW_INDX_OFFSET, 3);
+      tu_cs_emit(&s, CP_DRAW_INDX_OFFSET_0_PRIM_TYPE(DI_PT_TRILIST) | CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_AUTO_INDEX) | CP_DRAW_INDX_OFFSET_0_VIS_CULL(IGNORE_VISIBILITY));
+      tu_cs_emit(&s, 1);
+      tu_cs_emit(&s, 3);
+      blit::r3d_teardown<A6XX>(&c3, &s);
+      printf("TSECTIONS init %zu setup %zu dst %zu total %zu\n", t_init, t_setup, t_dst, s.len());
+      printf("TWORDS\n");
+      for (size_t i = 0; i < s.len(); i++) printf("%zu 0x%08x\n", i, s.start[i]);
+      emit_bin("tvs", dev.global_shader_variants[GLOBAL_SH_VS_BLIT]);
+      emit_bin("tfs", dev.global_shader_variants[GLOBAL_SH_FS_BLIT]);
       g_cmd = &cmd;
    }
    for (auto &kv : cmd.consts) { printf("CONST 0x%llx", (unsigned long long)kv.first); for (auto w : kv.second) printf(" 0x%08x", w); printf("\n"); }

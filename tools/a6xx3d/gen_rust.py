@@ -5,10 +5,20 @@ addresses that the driver must fill in (the generator used marker addresses: 0x1
 bin preamble, 0x4444.. the destination, 0x7777.. the 'global' page; the low word of a marker is the offset from its base).
     gen_rust.py <r3dgen output> <out.rs>"""
 import re, sys
+
+
+def numbered(block):
+    """The words of a block of `index 0xvalue` lines, up to the first line that is not one."""
+    out = []
+    for l in block.split("\n"):
+        if not re.match(r"^\d+ 0x", l):
+            break
+        out.append(int(l.split()[1], 16))
+    return out
 txt = open(sys.argv[1]).read()
 sec = dict(re.findall(r"(\w+) (\d+)", re.search(r"^SECTIONS (.*)$", txt, re.M).group(1)))
 init, setup, color, dst, total = (int(sec[k]) for k in ("init", "setup", "color", "dst", "total"))
-words = [int(l.split()[1], 16) for l in txt.split("WORDS\n")[1].split("\n") if re.match(r"^\d+ 0x", l)]
+words = numbered(txt.split("\nWORDS\n")[1])
 assert len(words) == total
 KIND = {0x1111: "Vs", 0x2222: "Fs", 0x3333: "Preamble", 0x4444: "Dst", 0x5555: "GlobalSeqno", 0x7777: "Global", 0x8888: "Src", 0x9999: "Tex"}
 def holes(a, b):
@@ -44,7 +54,7 @@ out = ["// SPDX-License-Identifier: MIT OR Apache-2.0",
 # ---- the textured stream
 bsec = dict(re.findall(r"(\w+) (\d+)", re.search(r"^BSECTIONS (.*)$", txt, re.M).group(1)))
 b_init, b_setup, b_src, b_dst, b_total = (int(bsec[k]) for k in ("init", "setup", "src", "dst", "total"))
-bwords = [int(l.split()[1], 16) for l in txt.split("BWORDS\n")[1].split("\n") if re.match(r"^\d+ 0x", l)]
+bwords = numbered(txt.split("BWORDS\n")[1])
 assert len(bwords) == b_total and bwords[:b_init] == words[:init], "both streams start with the same init"
 assert bwords[b_src:b_dst] == words[color:dst], "the destination registers are the same"
 def with_words(ws, a, b):
@@ -66,17 +76,28 @@ assert bdraw == words[dst + 4:dst + 8] and btear == words[dst + 8:total]
 tex = [int(x, 16) for x in re.search(r"^BCONST 0x9999000000000000 (.*)$", txt, re.M).group(1).split()]
 assert len(tex) == 32
 tf = dict(re.findall(r"(\w+) (0x[0-9a-f]+|\d+)", " ".join(re.findall(r"^TEXFIELDS (.*)$", txt, re.M))))
+# ---- the triangle stream
+tsec = dict(re.findall(r"(\w+) (\d+)", re.search(r"^TSECTIONS (.*)$", txt, re.M).group(1)))
+t_init, t_setup, t_dst, t_total = (int(tsec[k]) for k in ("init", "setup", "dst", "total"))
+twords = numbered(txt.split("TWORDS\n")[1])
+assert len(twords) == t_total and twords[:t_init] == words[:init]
+assert twords[t_setup:t_dst] == words[color:dst], "the destination registers are the same"
+tgeom = twords[t_dst:t_dst + 4]; tdraw = twords[t_dst + 4:t_dst + 8]; ttear = twords[t_dst + 8:]
+assert ttear == words[dst + 8:total] and len(tdraw) == 4
 def shader(name):
     m = re.search(r"^SHADER " + name + r" dwords (\d+)\n((?:  0x.*\n)+)", txt, re.M)
     ws = [int(x, 16) for x in re.findall(r"0x[0-9a-f]{8}", m.group(2))]
     assert len(ws) == int(m.group(1)) == 32
     return ws
-sh = shader("vs") + shader("fs") + shader("bvs") + shader("bfs")
-out.append("/// The four shaders' binaries (ir3, from Mesa's compiler), 128 bytes each: the clear vertex shader (8 instructions), the clear fragment shader (4 moves), the blit vertex shader and\n/// the blit fragment shader (a texture fetch). A driver puts the image at a 128-byte aligned GPU address `a`: they are at `a`, `a + 128`, `a + 256` and `a + 384`.\npub(crate) const SHADERS: [u32; 128] = [\n" + "\n".join("    " + ", ".join(f"0x{w:08x}" for w in sh[i:i + 6]) + "," for i in range(0, 128, 6)) + "\n];")
+sh = shader("vs") + shader("fs") + shader("bvs") + shader("bfs") + shader("tvs") + shader("tfs")
+out.append("/// The six shaders' binaries (ir3, from Mesa's compiler), 128 bytes each: the clear vertex and fragment shaders, the blit vertex shader and the blit fragment shader (a texture fetch),\n/// the triangle's vertex shader and fragment shader (a colour varying). A driver puts the image at a 128-byte aligned GPU address `a`: they are at `a`, `a + 128`, ... `a + 640`.\npub(crate) const SHADERS: [u32; 192] = [\n" + "\n".join("    " + ", ".join(f"0x{w:08x}" for w in sh[i:i + 6]) + "," for i in range(0, 192, 6)) + "\n];")
 out.append(arr2("SETUP_BLIT", bwords, b_init, b_setup, "`r3d_setup` for a texture copy (blit, not clear): the blit shaders' stage state."))
 out.append(arr2("SRC", bwords, b_setup, b_src, "`r3d_src_buffer`: the loads and registers that point the fragment shader at the texture and sampler (addresses relative to the texture block)."))
 out.append(f"/// The texture descriptor (16 words) and the sampler (4 words) of `r3d_src_buffer`, as the 32 words Turnip's allocation holds (the rest zero), with markers for the source address (words 4, 5) and the size and pitch fields.\npub(crate) const TEXTURE: [u32; 32] = [{', '.join(f'0x{w:08x}' for w in tex)}];")
 out.append(f"pub(crate) const TEX_WIDTH: (u32, u32) = ({tf['w_shift']}, {tf['w_mask']});\npub(crate) const TEX_HEIGHT: (u32, u32) = ({tf['h_shift']}, {tf['h_mask']});\npub(crate) const TEX_PITCH: (u32, u32) = ({tf['pitch_shift']}, {tf['pitch_mask']});")
+out.append(arr2("SETUP_TRI", twords, t_init, t_setup, "`r3d_setup` for the triangle: the blit state with the triangle's shaders and the varying modes `tu6_emit_vpc` works out (not the rectangle's override)."))
+out.append(f"/// The triangle's vertex-shader constant load (indirect, six vec4).\npub(crate) const TRI_CONST_PKT: [u32; 4] = [{', '.join(f'0x{w:08x}' for w in tgeom)}];")
+out.append(f"/// The draw of the triangle: three vertices, TRILIST.\npub(crate) const DRAW_TRI: [u32; 4] = [{', '.join(f'0x{w:08x}' for w in tdraw)}];")
 out.append(f"/// The vertex-shader constant load of `r3d_coords` (indirect, two vec4): kept to check the direct form.\npub(crate) const BLIT_COORDS_PKT: [u32; 4] = [{', '.join(f'0x{w:08x}' for w in bcoords)}];")
 def blend(name):
     m = re.search(r"^BLEND " + name + r" (\d+)\n((?:  0x.*\n)+)", txt, re.M)

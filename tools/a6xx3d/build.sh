@@ -19,6 +19,7 @@ python3 "$X" "$MESA_SRC" "$G/cmd.inc" "$HERE/funcs-cmd.txt"
 python3 "$X" "$MESA_SRC" "$G/pipeline.inc" "$HERE/funcs-pipeline.txt"
 python3 "$X" "$MESA_SRC" "$G/shader.inc" "$HERE/funcs-shader.txt"
 python3 "$X" "$MESA_SRC" "$G/blit.inc" "$HERE/funcs-blit.txt"
+python3 "$X" "$MESA_SRC" "$G/tri.inc" "$HERE/funcs-tri.txt"
 # the register-pair machinery of tu_cs.h (struct tu_reg_value ... tu_cs_emit_regs), without the rest of that header
 awk '/^\/\* Temporary struct for tracking a register state/{p=1} p{print} p&&/define tu_cs_emit_regs/{q=1} q&&/^   } while \(0\)/{exit}' "$MESA_SRC/src/freedreno/vulkan/tu_cs.h" > "$G/cs_macros.inc"
 INC=$(cd "$B" && ninja -t commands src/freedreno/ir3/ir3_disasm.p/tests_disasm.c.o | tail -1 | grep -o "\-I[^ ]*" | tr '\n' ' ')

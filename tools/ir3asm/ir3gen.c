@@ -47,6 +47,38 @@ static nir_shader *build_clear_fs(unsigned mrts) {
    return b->shader;
 }
 
+// A triangle with a colour at each vertex (not Turnip's): the vertex shader takes the three positions and colours from constants (vertex i: position at dword 8 i, colour at 8 i + 4)
+// by vertex id and passes the colour on as a varying; the fragment shader writes the interpolated colour.
+static nir_shader *build_tri_vs(void) {
+   nir_builder _b = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, NULL, "triangle vs");
+   nir_builder *b = &_b;
+   b->shader->info.internal = true;
+   nir_variable *out_pos = nir_variable_create(b->shader, nir_var_shader_out, glsl_vec4_type(), "gl_Position");
+   out_pos->data.location = VARYING_SLOT_POS;
+   nir_variable *out_col = nir_variable_create(b->shader, nir_var_shader_out, glsl_vec4_type(), "color");
+   out_col->data.location = VARYING_SLOT_VAR0;
+   nir_def *vertex = nir_load_vertex_id(b);
+   nir_def *is1 = nir_ieq_imm(b, vertex, 1);
+   nir_def *is2 = nir_ieq_imm(b, vertex, 2);
+   nir_def *xy = nir_bcsel(b, is2, load_const(b, 16, 2), nir_bcsel(b, is1, load_const(b, 8, 2), load_const(b, 0, 2)));
+   nir_def *col = nir_bcsel(b, is2, load_const(b, 20, 4), nir_bcsel(b, is1, load_const(b, 12, 4), load_const(b, 4, 4)));
+   nir_store_var(b, out_pos, nir_vec4(b, nir_channel(b, xy, 0), nir_channel(b, xy, 1), nir_imm_float(b, 0.0), nir_imm_float(b, 1.0)), 0xf);
+   nir_store_var(b, out_col, col, 0xf);
+   return b->shader;
+}
+
+static nir_shader *build_tri_fs(void) {
+   nir_builder _b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, NULL, "triangle fs");
+   nir_builder *b = &_b;
+   b->shader->info.internal = true;
+   nir_variable *in_col = nir_variable_create(b->shader, nir_var_shader_in, glsl_vec4_type(), "color");
+   in_col->data.location = VARYING_SLOT_VAR0;
+   nir_variable *out_color = nir_variable_create(b->shader, nir_var_shader_out, glsl_vec4_type(), "color0");
+   out_color->data.location = FRAG_RESULT_DATA0;
+   nir_store_var(b, out_color, nir_load_var(b, in_col), 0xf);
+   return b->shader;
+}
+
 static void dump(struct ir3_compiler *c, nir_shader *nir, unsigned consts, const char *name) {
    nir->options = ir3_get_compiler_options(c);
    nir_assign_io_var_locations(nir, nir_var_shader_in, &nir->num_inputs, nir->info.stage);

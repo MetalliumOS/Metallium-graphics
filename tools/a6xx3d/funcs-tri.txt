@@ -1,0 +1,2 @@
+tu_clear_blit.cc	^r3d_common\b	}	drop=REPL_MODE for varying|VPC_VARYING_INTERP_MODE\(0, 0\)|VPC_VARYING_PS_REPL_MODE\(0, 2	as=r3d_common_tri
+tu_clear_blit.cc	^r3d_setup\b	}	sub=r3d_common<CHIP>=>r3d_common_tri<CHIP>	as=r3d_setup_tri
