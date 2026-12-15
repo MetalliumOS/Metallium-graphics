@@ -1,0 +1,27 @@
+# Output of tools/ir3asm/ir3gen.c (Mesa 24.3.4, gpu id 630): Turnip's rectangle-blit clear shaders
+# Built with tools/ir3asm/build.sh, then ir3gen.c linked against the same libraries (see ir3gen.c's header).
+
+== clear vs
+sizedwords 32  info.size 128  instrlen 1  constlen 4  max_reg 1  max_half_reg -1  max_const 1  branchstack 0
+mergedregs 1  early_fragment_tests 0  double_threadsize 0  multi_dword_ldp_stp 0  max_waves 16
+outputs_count 2: [slot 0 regid 2 half 0] [slot 22 regid 1 half 0]
+inputs_count 1 total_in 1 varying_in 0: [slot 9 regid 0 compmask 1 inloc 0 bary 0]
+vertex_id regid 0  instance_id 252  primitive_id 252  
+fs: color regid 252, writes_pos 1
+bin:
+  0x20000000 0x42b50000 0x00000003 0x202cc001 0x00000002 0x202cc004 0x3f800000 0x204cc005
+  0x30001004 0x64800902 0x00000000 0x03000000 0x00000000 0x00000000 0x00000000 0x00000000
+  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+== clear fs (1 mrt)
+sizedwords 32  info.size 128  instrlen 1  constlen 4  max_reg 0  max_half_reg -1  max_const 0  branchstack 0
+mergedregs 1  early_fragment_tests 0  double_threadsize 1  multi_dword_ldp_stp 0  max_waves 16
+outputs_count 1: [slot 4 regid 0 half 0]
+inputs_count 1 total_in 0 varying_in 0: [slot 55 regid 252 compmask 3 inloc 0 bary 0]
+vertex_id regid 252  instance_id 252  primitive_id 252  
+fs: color regid 0, writes_pos 0
+bin:
+  0x00000000 0x202cc000 0x00000001 0x202cc001 0x00000002 0x202cc002 0x00000003 0x202cc003
+  0x00000000 0x03000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
