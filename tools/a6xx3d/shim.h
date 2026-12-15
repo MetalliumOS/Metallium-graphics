@@ -14,6 +14,8 @@
 #include "util/bitscan.h"
 #include "util/u_math.h"
 #include "util/format/u_format.h"
+#include "nir.h"
+#include "nir_builder.h"
 #include "ir3/ir3_compiler.h"
 #include "ir3/ir3_shader.h"
 #include "ir3/ir3_nir.h"
@@ -82,12 +84,13 @@ struct tu_cmd_buffer {
    struct tu_cs sub_cs; int vk;
    // where the blit constants went: iova -> the vec4s
    std::map<uint64_t, std::vector<uint32_t>> consts;
-   uint64_t next_const = 0xC0DE0000;
+   uint64_t next_const = 0x9999000000000000ull;
 };
 static struct tu_cmd_buffer *g_cmd;
-static inline VkResult tu_cs_alloc(struct tu_cs *, uint32_t size_vec4, uint32_t, struct tu_cs_memory *mem) {
+// (count units of `size` dwords, aligned to `size`; the address is a marker the generator finds again: 0x9999 in the high half, the allocation number in the low)
+static inline VkResult tu_cs_alloc(struct tu_cs *, uint32_t count, uint32_t size, struct tu_cs_memory *mem) {
    uint64_t iova = g_cmd->next_const; g_cmd->next_const += 0x1000;
-   auto &v = g_cmd->consts[iova]; v.resize(size_vec4 * 4);
+   auto &v = g_cmd->consts[iova]; v.resize(count * size);
    mem->map = v.data(); mem->iova = iova; return VK_SUCCESS;
 }
 static inline void vk_command_buffer_set_error(void *, VkResult) {}
@@ -105,3 +108,4 @@ static inline uint64_t tu_cs_emit_data_nop(struct tu_cs *cs, const uint32_t *dat
 // (constants of A7XX-only branches: the code is compiled for both generations, only the A6XX one runs)
 #define TU_TESS_FACTOR_SIZE (8 * 1024)
 #define TU_TESS_PARAM_SIZE (128 * 1024)
+#define A6XX_TEX_CONST_DWORDS 16

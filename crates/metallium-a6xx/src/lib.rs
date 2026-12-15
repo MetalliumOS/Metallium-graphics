@@ -20,7 +20,7 @@ mod rows;
 
 pub use blit2d::{copy, fill, Scratch, COMPLETION_OFFSET};
 pub use cmd::{event, op, pkt4, pkt7, CmdBuf};
-pub use r3d::{shader_image, Blend, Pipeline3d, Target};
+pub use r3d::{shader_image, texture_block, Blend, Pipeline3d, Source, Target};
 pub use ring::{place, Place};
 pub use rows::{row_groups, Group};
 

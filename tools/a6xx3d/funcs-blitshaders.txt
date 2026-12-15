@@ -1,0 +1,3 @@
+tu_clear_blit.cc	^load_const\b
+tu_clear_blit.cc	^build_blit_vs_shader\b
+tu_clear_blit.cc	^build_blit_fs_shader\b

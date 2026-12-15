@@ -14,6 +14,7 @@ ninja -C "$B" src/freedreno/registers/adreno/a6xx.xml.h src/freedreno/registers/
     src/freedreno/registers/adreno/a6xx-pack.xml.h src/freedreno/registers/adreno/adreno-pm4-pack.xml.h >/dev/null
 X="$HERE/extract.py"; G="$OUT/gen"; mkdir -p "$G"
 python3 "$X" "$MESA_SRC" "$G/util.inc" "$HERE/funcs-util.txt"
+python3 "$X" "$MESA_SRC" "$G/blitshaders.inc" "$HERE/funcs-blitshaders.txt"
 python3 "$X" "$MESA_SRC" "$G/cmd.inc" "$HERE/funcs-cmd.txt"
 python3 "$X" "$MESA_SRC" "$G/pipeline.inc" "$HERE/funcs-pipeline.txt"
 python3 "$X" "$MESA_SRC" "$G/shader.inc" "$HERE/funcs-shader.txt"
@@ -26,7 +27,7 @@ cd "$B"
 # the two shader builders of ir3gen.c are C, with their main renamed and made visible
 sed -e 's/^static nir_shader \*build/nir_shader *build/' -e 's/^int main(/int ir3gen_main(/' "$HERE/../ir3asm/ir3gen.c" > "$G/ir3gen_shaders.c"
 cc -O1 -std=gnu11 -w $INC -I"$B/src/freedreno/ir3" -I"$MESA_SRC/src/freedreno/common" $DEFS -DHAVE_THRD_CREATE -c "$G/ir3gen_shaders.c" -o "$OUT/ir3gen_shaders.o"
-c++ -O1 -std=gnu++20 -fpermissive -w $INC -I"$B/src/freedreno/ir3" -I"$B/src/freedreno/registers/adreno" -I"$MESA_SRC/src/freedreno/common" -I"$MESA_SRC/src/freedreno/registers" \
+c++ -O1 -std=gnu++17 -fpermissive -w $INC -I"$B/src/freedreno/ir3" -I"$B/src/freedreno/registers/adreno" -I"$MESA_SRC/src/freedreno/common" -I"$MESA_SRC/src/freedreno/registers" \
     -I"$MESA_SRC/src/freedreno/registers/adreno" -I"$MESA_SRC/src/compiler/nir" -I"$MESA_SRC/src" -I"$MESA_SRC/src/freedreno" -I"$HERE" -I"$G" $DEFS -DHAVE_THRD_CREATE \
     -c "$HERE/gen.cc" -o "$OUT/gen.o"
 c++ -o "$OUT/r3dgen" "$OUT/gen.o" "$OUT/ir3gen_shaders.o" -Wl,--start-group src/freedreno/ir3/libfreedreno_ir3.a src/freedreno/isa/libir3encode.a src/util/libmesa_util.a \

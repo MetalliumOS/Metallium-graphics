@@ -8,7 +8,7 @@
 //! is the border-colour base: never read by these shaders but it must be a valid address) and the destination.
 
 use crate::blit2d::{CACHE_FLUSH_OFFSET, CCU_FLUSH_OFFSET};
-use crate::cmd::{event, op, pkt7, CmdBuf};
+use crate::cmd::{event, pkt7, CmdBuf};
 use crate::r3d_words::*;
 use crate::{Error, Rect, Scratch, COMPLETION_OFFSET};
 
@@ -22,11 +22,13 @@ const SB6_FS_SHADER: u32 = 12;
 #[cfg(test)]
 const CP_SET_AMBLE: u32 = 85;
 
-/// Where the shaders and the global page are.
+/// Where the shaders, the global page and the texture block are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pipeline3d {
-    /// The GPU address of the shader image ([`shader_image`]): a multiple of 128. The vertex shader is there, the fragment shader 128 bytes on.
+    /// The GPU address of the shader image ([`shader_image`], 512 bytes): a multiple of 128.
     pub shaders: u64,
+    /// The GPU address of 80 bytes the driver fills with [`texture_block`] before a [`Pipeline3d::blit_rect`]: a multiple of 64.
+    pub texture: u64,
     /// The GPU address of a page the pipeline's static state points at (the border-colour table): a multiple of 128, at least 0x600 bytes of valid memory.
     pub global: u64,
 }
@@ -53,33 +55,65 @@ pub struct Target {
     pub height: u32,
 }
 
-/// The two shaders' binaries (256 bytes): copy them to the address in [`Pipeline3d::shaders`].
-pub fn shader_image() -> &'static [u32; 64] {
+/// A linear RGBA8 image used as a texture: the source of a [`Pipeline3d::blit_rect`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Source {
+    /// Address of the first row: a multiple of 64.
+    pub addr: u64,
+    /// Bytes from one row to the next: a multiple of 64.
+    pub pitch: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The four shaders' binaries (512 bytes): copy them to the address in [`Pipeline3d::shaders`].
+pub fn shader_image() -> &'static [u32; 128] {
     &SHADERS
 }
 
-fn fill_holes<const N: usize>(words: &mut [u32], holes: &[(usize, Hole)], p: &Pipeline3d, dst: Option<u64>) {
+/// The texture descriptor and the sampler for `src` (20 words = 80 bytes): the words Turnip's `r3d_src_buffer` builds (RGBA8 unorm, nearest filter, clamped, unnormalised
+/// coordinates). The driver copies them to the address in [`Pipeline3d::texture`] before the blit.
+pub fn texture_block(src: &Source) -> [u32; 20] {
+    let mut t = [0u32; 20];
+    t.copy_from_slice(&TEXTURE[..20]);
+    t[1] = t[1] & !(TEX_WIDTH.1 | TEX_HEIGHT.1) | (src.width << TEX_WIDTH.0) & TEX_WIDTH.1 | (src.height << TEX_HEIGHT.0) & TEX_HEIGHT.1;
+    t[2] = t[2] & !TEX_PITCH.1 | (src.pitch << TEX_PITCH.0) & TEX_PITCH.1;
+    t[4] = src.addr as u32;
+    t[5] = (src.addr >> 32) as u32;
+    t
+}
+
+struct Bases {
+    vs: u64,
+    fs: u64,
+    global: u64,
+    dst: u64,
+    tex: u64,
+}
+
+fn fill_holes(words: &mut [u32], holes: &[(usize, Hole)], b: &Bases) {
     for &(i, h) in holes {
         // (the generator left an offset in the low word and zero in the high one)
         let off = words[i] as u64;
         let base = match h {
-            Hole::Vs => p.shaders,
-            Hole::Fs => p.shaders + 128,
-            Hole::Global | Hole::GlobalSeqno => p.global,
-            Hole::Dst => dst.unwrap_or(0),
+            Hole::Vs => b.vs,
+            Hole::Fs => b.fs,
+            Hole::Global | Hole::GlobalSeqno => b.global,
+            Hole::Dst => b.dst,
+            Hole::Tex => b.tex,
             // an empty amble: Turnip's bin preamble belongs to its renderpass path, which this does not use
             Hole::Preamble => 0,
+            Hole::Src => unreachable!("the source address is only in the texture block"),
         };
         let a = if h == Hole::Preamble { 0 } else { base + off };
         words[i] = a as u32;
         words[i + 1] = (a >> 32) as u32;
     }
-    let _ = N;
 }
 
-fn put_section<const N: usize, const M: usize>(c: &mut CmdBuf<N>, words: &[u32; M], holes: &[(usize, Hole)], p: &Pipeline3d, dst: Option<u64>) {
+fn put_section<const N: usize, const M: usize>(c: &mut CmdBuf<N>, words: &[u32; M], holes: &[(usize, Hole)], b: &Bases) {
     let mut w = *words;
-    fill_holes::<M>(&mut w, holes, p, dst);
+    fill_holes(&mut w, holes, b);
     for v in w {
         c.put(v);
     }
@@ -98,6 +132,40 @@ fn load_consts<const N: usize>(c: &mut CmdBuf<N>, opcode: u32, block: u32, data:
     }
 }
 
+fn put_blend<const N: usize>(c: &mut CmdBuf<N>, blend: Blend) {
+    // (the blend state is written after the setup's own, which had it off)
+    match blend {
+        Blend::None => {}
+        Blend::Over => BLEND_OVER.iter().for_each(|&v| c.put(v)),
+        Blend::Premultiplied => BLEND_PREMUL.iter().for_each(|&v| c.put(v)),
+    }
+}
+
+/// The destination: the marker pitches (in units of 64 bytes) are replaced.
+fn put_dst<const N: usize>(c: &mut CmdBuf<N>, dst: &Target, b: &Bases) {
+    let mut d = DST;
+    d[2] = dst.pitch >> 6;
+    d[3] = (dst.pitch as u64 * dst.height as u64).div_ceil(4096) as u32 * (4096 >> 6);
+    fill_holes(&mut d, &DST_HOLES, b);
+    for v in d {
+        c.put(v);
+    }
+}
+
+fn finish<const N: usize>(c: &mut CmdBuf<N>, scratch: &Scratch, seq: u32) -> Result<(), Error> {
+    for v in DRAW {
+        c.put(v);
+    }
+    for v in TEARDOWN {
+        c.put(v);
+    }
+    // the target was written through the colour cache: flush it to memory, then the GPU's other caches; the last write says "done"
+    c.event_ts(event::PC_CCU_FLUSH_COLOR_TS, scratch.addr + CCU_FLUSH_OFFSET, seq);
+    c.event_ts(event::CACHE_FLUSH_TS, scratch.addr + CACHE_FLUSH_OFFSET, seq);
+    c.event_ts(event::CACHE_FLUSH_TS, scratch.addr + COMPLETION_OFFSET, seq);
+    c.words().map(|_| ())
+}
+
 fn check(dst: &Target, r: &Rect) -> Result<(), Error> {
     if dst.pitch == 0 || !dst.pitch.is_multiple_of(64) || dst.pitch >> 6 > 0xFFFF {
         return Err(Error::Pitch);
@@ -113,9 +181,14 @@ fn check(dst: &Target, r: &Rect) -> Result<(), Error> {
 }
 
 impl Pipeline3d {
+    fn bases(&self, clear: bool, dst: u64) -> Bases {
+        let (vs, fs) = if clear { (self.shaders, self.shaders + 128) } else { (self.shaders + 256, self.shaders + 384) };
+        Bases { vs, fs, global: self.global, dst, tex: self.texture }
+    }
+
     /// The static state of the 3D pipeline (`tu6_init_hw`): once at the start of a batch of 3D work, and again after anything else (the 2D engine) has touched the registers.
     pub fn init<const N: usize>(&self, c: &mut CmdBuf<N>) {
-        put_section(c, &INIT, &INIT_HOLES, self, None);
+        put_section(c, &INIT, &INIT_HOLES, &self.bases(true, 0));
     }
 
     /// Fill `r` of `dst` with `rgba` (floats 0..1, converted by the pipeline to the target's 8-bit unorm). Everything from the state to the cache flush; `seq` is written to
@@ -129,37 +202,39 @@ impl Pipeline3d {
     pub fn fill_rect_blend<const N: usize>(&self, c: &mut CmdBuf<N>, scratch: &Scratch, seq: u32, dst: &Target, r: Rect, rgba: [f32; 4], blend: Blend) -> Result<(), Error> {
         check(dst, &r)?;
         self.init(c);
-        put_section(c, &SETUP, &SETUP_HOLES, self, None);
-        // (the blend state is written after the setup's own, which had it off)
-        match blend {
-            Blend::None => {}
-            Blend::Over => BLEND_OVER.iter().for_each(|&v| c.put(v)),
-            Blend::Premultiplied => BLEND_PREMUL.iter().for_each(|&v| c.put(v)),
-        }
+        let b = self.bases(true, dst.addr);
+        put_section(c, &SETUP, &SETUP_HOLES, &b);
+        put_blend(c, blend);
         load_consts(c, CP_LOAD_STATE6_FRAG, SB6_FS_SHADER, &rgba.map(f32::to_bits));
         // the destination: the marker pitches (in units of 64 bytes) are replaced
-        let mut d = DST;
-        d[2] = dst.pitch >> 6;
-        d[3] = (dst.pitch as u64 * dst.height as u64).div_ceil(4096) as u32 * (4096 >> 6);
-        fill_holes::<17>(&mut d, &DST_HOLES, self, Some(dst.addr));
-        for v in d {
-            c.put(v);
-        }
+        put_dst(c, dst, &b);
         // the two corners of the rectangle (destination x, y, source x, y; the source is not used)
         let (x0, y0, x1, y1) = (r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32);
         load_consts(c, CP_LOAD_STATE6_GEOM, SB6_VS_SHADER, &[x0.to_bits(), y0.to_bits(), 0, 0, x1.to_bits(), y1.to_bits(), 0, 0]);
-        for v in DRAW {
-            c.put(v);
+        finish(c, scratch, seq)
+    }
+
+    /// Copy the `r.w` x `r.h` pixels at `src_xy` of `src` to `r` of `dst` by drawing a textured rectangle (the source is sampled with nearest filtering, so this is a copy), combined with
+    /// what is in `dst` by `blend` (the pixels' own alpha). The driver must have written [`texture_block`] of `src` to [`Pipeline3d::texture`]; both images must be flushed to memory.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_rect<const N: usize>(&self, c: &mut CmdBuf<N>, scratch: &Scratch, seq: u32, dst: &Target, r: Rect, src: &Source, src_xy: (u32, u32), blend: Blend) -> Result<(), Error> {
+        check(dst, &r)?;
+        if src.pitch == 0 || !src.pitch.is_multiple_of(64) || !src.addr.is_multiple_of(64) {
+            return Err(if src.addr.is_multiple_of(64) { Error::Pitch } else { Error::Address });
         }
-        for v in TEARDOWN {
-            c.put(v);
+        if src_xy.0 + r.w > src.width || src_xy.1 + r.h > src.height || src.width > 0x3FFF || src.height > 0x3FFF {
+            return Err(Error::Rect);
         }
-        // the target was written through the colour cache: flush it to memory, then the GPU's other caches; the last write says "done"
-        c.event_ts(event::PC_CCU_FLUSH_COLOR_TS, scratch.addr + CCU_FLUSH_OFFSET, seq);
-        c.event_ts(event::CACHE_FLUSH_TS, scratch.addr + CACHE_FLUSH_OFFSET, seq);
-        c.event_ts(event::CACHE_FLUSH_TS, scratch.addr + COMPLETION_OFFSET, seq);
-        let _ = op::CP_NOP;
-        c.words().map(|_| ())
+        self.init(c);
+        let b = self.bases(false, dst.addr);
+        put_section(c, &SETUP_BLIT, &SETUP_BLIT_HOLES, &b);
+        put_blend(c, blend);
+        put_section(c, &SRC, &SRC_HOLES, &b);
+        put_dst(c, dst, &b);
+        // destination corner and source corner of each of the two vertices (`r3d_coords`)
+        let f = |v: u32| (v as f32).to_bits();
+        load_consts(c, CP_LOAD_STATE6_GEOM, SB6_VS_SHADER, &[f(r.x), f(r.y), f(src_xy.0), f(src_xy.1), f(r.x + r.w), f(r.y + r.h), f(src_xy.0 + r.w), f(src_xy.1 + r.h)]);
+        finish(c, scratch, seq)
     }
 }
 
@@ -170,7 +245,7 @@ mod tests {
     use crate::cmd::pkt4;
     use std::vec::Vec;
 
-    const P: Pipeline3d = Pipeline3d { shaders: 0x0000_0001_2345_6000, global: 0x0000_0002_0000_8000 };
+    const P: Pipeline3d = Pipeline3d { shaders: 0x0000_0001_2345_6000, texture: 0x0000_0005_0000_0a00, global: 0x0000_0002_0000_8000 };
     const SCRATCH: Scratch = Scratch { addr: 0x0000_0003_0000_1000 };
     const DST: Target = Target { addr: 0x0000_0004_8765_0000, pitch: 4352, height: 2340 };
 
@@ -282,6 +357,63 @@ mod tests {
         let h = pkt4(0xA989, 1);
         let i = over.iter().rposition(|&v| v == h).unwrap();
         assert_eq!(over[i + 1] & 1, 1);
+    }
+
+    const SRC: Source = Source { addr: 0x0000_0006_4000_0040, pitch: 1024, width: 256, height: 512 };
+
+    fn blit(src_xy: (u32, u32), blend: Blend) -> Vec<u32> {
+        let mut c: CmdBuf<1024> = CmdBuf::new();
+        P.blit_rect(&mut c, &SCRATCH, 9, &DST, R, &SRC, src_xy, blend).unwrap();
+        c.words().unwrap().to_vec()
+    }
+
+    #[test]
+    fn the_texture_block_carries_the_size_pitch_and_address() {
+        let t = texture_block(&SRC);
+        assert_eq!(t[1] & TEX_WIDTH.1, 256 << TEX_WIDTH.0);
+        assert_eq!(t[1] >> TEX_HEIGHT.0 & 0x3FFF, 512);
+        assert_eq!(t[2] & TEX_PITCH.1, 1024 << TEX_PITCH.0);
+        assert_eq!(t[2] >> 29, TEXTURE[2] >> 29, "the texture type (2D) is Turnip's");
+        assert_eq!(t[4] as u64 | (t[5] as u64) << 32, SRC.addr);
+        assert_eq!(t[0], TEXTURE[0], "format, swap and swizzle are Turnip's");
+        assert_eq!(&t[16..], &TEXTURE[16..20], "the sampler is Turnip's");
+        // a different source changes only those words
+        let u = texture_block(&Source { width: 100, ..SRC });
+        assert_eq!(u[1] >> TEX_HEIGHT.0 & 0x3FFF, 512);
+        assert_eq!(u[1] & TEX_WIDTH.1, 100);
+    }
+
+    #[test]
+    fn a_blit_has_the_blit_shaders_the_texture_addresses_and_the_corners() {
+        let w = blit((10, 20), Blend::None);
+        assert_eq!(at(&w, P.shaders + 256), 2, "blit vertex shader");
+        assert_eq!(at(&w, P.shaders + 384), 2, "blit fragment shader");
+        assert_eq!(at(&w, P.shaders), 0, "not the clear shaders");
+        assert_eq!(at(&w, P.texture), 2, "the texture constant: the load and the register");
+        assert_eq!(at(&w, P.texture + 64), 2, "the sampler");
+        assert_eq!(at(&w, DST.addr), 1);
+        assert_eq!(w.iter().filter(|&&v| matches!(v >> 16, 0x1111 | 0x2222 | 0x3333 | 0x4444 | 0x7777 | 0x8888 | 0x9999)).count(), 0, "no marker is left");
+        // the corners: destination x, y, source x, y, then the far corner
+        let h = pkt7(CP_LOAD_STATE6_GEOM, 3 + 8);
+        let i = w.iter().position(|&v| v == h).unwrap();
+        assert_eq!(w[i + 1], BLIT_COORDS_PKT[1] & !(3 << 16));
+        let f = |v: u32| (v as f32).to_bits();
+        assert_eq!(&w[i + 4..i + 12], &[f(100), f(200), f(10), f(20), f(300), f(500), f(210), f(320)]);
+        // the blend state goes after the setup, as in the fill
+        let o = blit((10, 20), Blend::Over);
+        assert_eq!(o.len(), w.len() + BLEND_OVER.len());
+        let at_b = INIT.len() + SETUP_BLIT.len();
+        assert_eq!(&o[at_b..at_b + BLEND_OVER.len()], &BLEND_OVER);
+    }
+
+    #[test]
+    fn a_blit_refuses_what_does_not_fit() {
+        let go = |s: Source, xy: (u32, u32)| P.blit_rect(&mut CmdBuf::<1024>::new(), &SCRATCH, 1, &DST, R, &s, xy, Blend::None);
+        assert_eq!(go(SRC, (0, 0)), Ok(()));
+        assert_eq!(go(SRC, (100, 0)), Err(Error::Rect), "200 pixels from x 100 do not fit in 256");
+        assert_eq!(go(SRC, (0, 300)), Err(Error::Rect), "300 rows from y 300 do not fit in 512");
+        assert_eq!(go(Source { pitch: 1000, ..SRC }, (0, 0)), Err(Error::Pitch));
+        assert_eq!(go(Source { addr: SRC.addr + 8, ..SRC }, (0, 0)), Err(Error::Address));
     }
 
     #[test]

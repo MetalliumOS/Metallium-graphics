@@ -7,3 +7,4 @@ tu_util.h	^tu6_rop\b
 tu_util.h	^tu6_blend_factor\b
 tu_util.h	^tu6_blend_op\b
 tu_util.h	^tu_blend_factor_is_dual_src\b
+tu_util.h	^tu6_tex_filter\b

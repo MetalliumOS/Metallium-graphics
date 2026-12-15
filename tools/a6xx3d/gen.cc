@@ -15,6 +15,11 @@ enum a6xx_format blit_base_format_fixed() { return FMT6_8_8_8_8_UNORM; }
 enum tu_stage_dummy { TU_DUMMY };
 
 #include "util.inc"
+#include "blitshaders.inc"
+struct tu_native_format { enum a6xx_format fmt : 8; enum a3xx_color_swap swap : 8; };
+// tu_formats.cc's table entry for PIPE_FORMAT_R8G8B8A8_UNORM, the only format used here: FMT6_8_8_8_8_UNORM, swap WZYX (the same as the render target's)
+template <chip CHIP> static struct tu_native_format blit_format_texture(enum pipe_format, enum a6xx_tile_mode, bool) { return { FMT6_8_8_8_8_UNORM, WZYX }; }
+static const VkOffset2D blt_no_coord = { ~0, ~0 };
 namespace cmd {
 #include "cmd.inc"
 }
@@ -120,6 +125,44 @@ int main() {
       pipeline::tu6_emit_blend<A6XX>(&b, &cb, &cal, false, false, 0xffff);
       printf("BLEND %s %zu\n", m.name, b.len());
       for (size_t i = 0; i < b.len(); i++) printf("  0x%08x\n", b.start[i]);
+   }
+   // ---- the same for a textured rectangle: the blitter's own shaders, a linear RGBA8 buffer as the source texture
+   {
+      struct tu_cmd_buffer c2 = {}; g_cmd = &c2; c2.device = &dev;
+      dev.global_shader_variants[GLOBAL_SH_VS_BLIT] = compile(c, build_blit_vs_shader(), 3);
+      dev.global_shader_variants[GLOBAL_SH_FS_BLIT] = compile(c, build_blit_fs_shader(false), 0);
+      dev.global_shader_va[GLOBAL_SH_VS_BLIT] = 0x1111000000000000ull;
+      dev.global_shader_va[GLOBAL_SH_FS_BLIT] = 0x2222000000000000ull;
+      struct tu_cs s; s.device = &dev;
+      cmd::tu6_init_hw<A6XX>(&c2, &s);
+      size_t b_init = s.len();
+      blit::r3d_setup<A6XX>(&c2, &s, PIPE_FORMAT_R8G8B8A8_UNORM, PIPE_FORMAT_R8G8B8A8_UNORM, 1, 0, false, false, VK_SAMPLE_COUNT_1_BIT);
+      size_t b_setup = s.len();
+      blit::r3d_src_buffer<A6XX>(&c2, &s, PIPE_FORMAT_R8G8B8A8_UNORM, 0x8888000000000000ull, 0x1080, 0x123, 0x45, PIPE_FORMAT_R8G8B8A8_UNORM);
+      size_t b_src = s.len();
+      {
+         uint32_t pitch = 0x1080, layer = 0x1000;
+         tu_cs_emit_regs(&s, A6XX_RB_MRT_BUF_INFO(0, .color_format = FMT6_8_8_8_8_UNORM, .color_tile_mode = TILE6_LINEAR, .color_swap = WZYX),
+                         A6XX_RB_MRT_PITCH(0, pitch), A6XX_RB_MRT_ARRAY_PITCH(0, layer), A6XX_RB_MRT_BASE(0, .qword = 0x4444000000000000ull), A6XX_RB_MRT_BASE_GMEM(0));
+         tu_cs_emit_pkt4(&s, REG_A6XX_RB_MRT_FLAG_BUFFER(0), 3);
+         tu_cs_emit_qw(&s, 0); tu_cs_emit(&s, 0);
+         tu_cs_emit_regs(&s, A6XX_GRAS_LRZ_MRT_BUF_INFO_0(.color_format = FMT6_8_8_8_8_UNORM));
+         tu_cs_emit_regs(&s, A6XX_RB_RENDER_CNTL(.flag_mrts = false));
+         tu_cs_emit_regs(&s, A7XX_GRAS_SU_RENDER_CNTL());
+      }
+      size_t b_dst = s.len();
+      blit::r3d_coords(&c2, &s, VkOffset2D{100, 200}, VkOffset2D{10, 20}, VkExtent2D{200, 300});
+      blit::r3d_run(&c2, &s);
+      blit::r3d_teardown<A6XX>(&c2, &s);
+      printf("BSECTIONS init %zu setup %zu src %zu dst %zu total %zu\n", b_init, b_setup, b_src, b_dst, s.len());
+      printf("BWORDS\n");
+      for (size_t i = 0; i < s.len(); i++) printf("%zu 0x%08x\n", i, s.start[i]);
+      for (auto &kv : c2.consts) { printf("BCONST 0x%llx", (unsigned long long)kv.first); for (auto w : kv.second) printf(" 0x%08x", w); printf("\n"); }
+      emit_bin("bvs", dev.global_shader_variants[GLOBAL_SH_VS_BLIT]);
+      emit_bin("bfs", dev.global_shader_variants[GLOBAL_SH_FS_BLIT]);
+      printf("TEXFIELDS w_shift %d h_shift %d pitch_shift %d\n", A6XX_TEX_CONST_1_WIDTH__SHIFT, A6XX_TEX_CONST_1_HEIGHT__SHIFT, A6XX_TEX_CONST_2_PITCH__SHIFT);
+      printf("TEXFIELDS w_mask 0x%x h_mask 0x%x pitch_mask 0x%x\n", A6XX_TEX_CONST_1_WIDTH__MASK, A6XX_TEX_CONST_1_HEIGHT__MASK, A6XX_TEX_CONST_2_PITCH__MASK);
+      g_cmd = &cmd;
    }
    for (auto &kv : cmd.consts) { printf("CONST 0x%llx", (unsigned long long)kv.first); for (auto w : kv.second) printf(" 0x%08x", w); printf("\n"); }
    emit_bin("vs", dev.global_shader_variants[GLOBAL_SH_VS_CLEAR]);

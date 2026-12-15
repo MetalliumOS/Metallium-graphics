@@ -4,7 +4,7 @@
 
 /// The kind of address a hole takes (the low word of the hole holds an offset that is added to it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Hole { Vs, Fs, Preamble, Dst, GlobalSeqno, Global }
+pub(crate) enum Hole { Vs, Fs, Preamble, Dst, GlobalSeqno, Global, Src, Tex }
 
 /// `tu6_init_hw`: the static state of the 3D pipeline.
 pub(crate) const INIT: [u32; 123] = [
@@ -85,16 +85,16 @@ pub(crate) const DST: [u32; 17] = [
 pub(crate) const DST_HOLES: [(usize, Hole); 1] = [(4, Hole::Dst)];
 
 /// The fragment-shader constant load as Turnip emits it (indirect, one vec4): kept to check the direct form the driver builds.
-pub(crate) const FRAG_CONST_PKT: [u32; 4] = [0x70348003, 0x00724000, 0xc0de0000, 0x00000000];
+pub(crate) const FRAG_CONST_PKT: [u32; 4] = [0x70348003, 0x00724000, 0x00000000, 0x99990000];
 /// The vertex-shader constant load (indirect, two vec4).
-pub(crate) const GEOM_CONST_PKT: [u32; 4] = [0x70328003, 0x00a24000, 0xc0de1000, 0x00000000];
+pub(crate) const GEOM_CONST_PKT: [u32; 4] = [0x70328003, 0x00a24000, 0x00001000, 0x99990000];
 /// `r3d_run`: the RECTLIST draw of two vertices.
 pub(crate) const DRAW: [u32; 4] = [0x70388003, 0x00000088, 0x00000001, 0x00000002];
 /// `r3d_teardown`.
 pub(crate) const TEARDOWN: [u32; 2] = [0x40889101, 0x00000000];
-/// The two shaders' binaries (ir3, from Mesa's compiler): the vertex shader (8 instructions) then the fragment shader (4 moves), 128 bytes each. A driver puts the image at a
-/// 128-byte aligned GPU address `a`: the vertex shader is at `a`, the fragment shader at `a + 128`.
-pub(crate) const SHADERS: [u32; 64] = [
+/// The four shaders' binaries (ir3, from Mesa's compiler), 128 bytes each: the clear vertex shader (8 instructions), the clear fragment shader (4 moves), the blit vertex shader and
+/// the blit fragment shader (a texture fetch). A driver puts the image at a 128-byte aligned GPU address `a`: they are at `a`, `a + 128`, `a + 256` and `a + 384`.
+pub(crate) const SHADERS: [u32; 128] = [
     0x20000000, 0x42b50000, 0x00000003, 0x202cc001, 0x00000002, 0x202cc004,
     0x3f800000, 0x204cc005, 0x30001004, 0x64800902, 0x00000000, 0x03000000,
     0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
@@ -105,8 +105,79 @@ pub(crate) const SHADERS: [u32; 64] = [
     0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
     0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
     0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x20000000, 0x42b50000,
+    0x00000000, 0x204cc003, 0x3f800000, 0x204cc004, 0x00000010, 0x202cc007,
+    0x30001004, 0x64800901, 0x30021006, 0x64800905, 0x00000000, 0x03000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00002000, 0x473080fc, 0x00000000, 0x13000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000,
 ];
+/// `r3d_setup` for a texture copy (blit, not clear): the blit shaders' stage state.
+pub(crate) const SETUP_BLIT: [u32; 239] = [
+    0x4080f002, 0x00000000, 0x3fff3fff, 0x48840a02, 0x00000000, 0x3fff3fff,
+    0x4880a101, 0x00c00000, 0x48880001, 0x00c00000, 0x40bb0801, 0x0007ff9f,
+    0x48a82301, 0x00000100, 0x48b80001, 0x00000102, 0x48a83b01, 0x00000000,
+    0x40b80101, 0x00000000, 0x40a86301, 0x00000000, 0x40b80201, 0x00000000,
+    0x48a89401, 0x00000000, 0x48b80301, 0x00000000, 0x48ab0401, 0x00020300,
+    0x40bb1001, 0x00000100, 0x40a80001, 0x00100100, 0x40a82401, 0x00000001,
+    0x40a81b07, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x48a82501, 0x00000000, 0x70328003, 0x00620000,
+    0x00000000, 0x00000000, 0x40a98001, 0x81500100, 0x40ab0501, 0x00000001,
+    0x48a98207, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x48a9a901, 0x00000000, 0x70348003, 0x00720000,
+    0x00000000, 0x00000000, 0x409b0001, 0x00000000, 0x70dc0004, 0x00009216,
+    0x00000000, 0x00009305, 0x00000000, 0x40a80301, 0x0f010305, 0x48a81301,
+    0x00000200, 0x40930101, 0x00ff0206, 0x48910101, 0x00ffff00, 0x48931101,
+    0x00ffff00, 0x48800101, 0x00000000, 0x489b0101, 0x00000006, 0x48a80201,
+    0x00000002, 0x48910401, 0x00ffffff, 0x48931401, 0x00ffffff, 0x48809b01,
+    0x00000000, 0x40920001, 0x00000000, 0x48920801, 0x00000000, 0x40920001,
+    0x00000000, 0x48920801, 0x00000009, 0x706d8003, 0x00000004, 0x00009b07,
+    0x00000000, 0x40a00801, 0x00000000, 0x48a00001, 0x00000000, 0x40a00101,
+    0xfcfcfc00, 0x40a00201, 0x0000fcfc, 0x48a00302, 0xfcfcfcfc, 0x000000fc,
+    0x48a00501, 0x0000fcfc, 0x48a00601, 0x00000000, 0x40980601, 0x00000000,
+    0x40a99e02, 0x00000001, 0x23c20000, 0x48a9a301, 0x00000000, 0x40b98285,
+    0x00000007, 0xfcfcfcfc, 0xfcfcfc00, 0xfcfcfcfc, 0x0000fcfc, 0x48b98001,
+    0x00000003, 0x40800501, 0x00000001, 0x48880902, 0x00000401, 0x00000000,
+    0x40881001, 0x00000000, 0x40810101, 0x00000000, 0x48810901, 0x00000000,
+    0x40921204, 0xfffffffc, 0xffffffff, 0xffffffff, 0xffffffff, 0x40930401,
+    0xff01ff02, 0x40a98c01, 0xfcfcfc00, 0x48a98e01, 0x00000002, 0x48a98b01,
+    0x0000000f, 0x40880b01, 0x00000000, 0x40880d01, 0x0000000f, 0x40800001,
+    0x00000381, 0x40809001, 0x00000000, 0x40998001, 0x00000000, 0x48910701,
+    0x00000000, 0x4880d002, 0x00000000, 0x7fff7fff, 0x4880b002, 0x00000000,
+    0x7fff7fff, 0x40a00e02, 0x00000000, 0x00000000, 0x48a98e01, 0x00000002,
+    0x40b30002, 0x00000000, 0x00000004, 0x4880a202, 0x00000000, 0x00000004,
+    0x40880202, 0x00000000, 0x00000004, 0x48a98d01, 0x00000001, 0x48880c01,
+    0x00000001, 0x40a98901, 0x00000000, 0x48886501, 0xffff0000, 0x40887001,
+    0x00000000, 0x48887101, 0x00000000, 0x48811401, 0x00000000, 0x48809401,
+    0x00000000, 0x40888001, 0x00000000, 0x40811501, 0x00000000, 0x48888801,
+    0x00000000, 0x40888901, 0x00000000, 0x48888701, 0x00000000, 0x48a99601,
+    0x00000030, 0x40882001, 0x00000780, 0x48880f01, 0x00000000, 0x40a98a01,
+    0x00000000, 0x48810001, 0x00000000, 0x40889801, 0x00000000, 0x4080a001,
+    0x00000002, 0x40889101, 0x00000001, 0x40880e01, 0x00000000,
+];
+pub(crate) const SETUP_BLIT_HOLES: [(usize, Hole); 4] = [(38, Hole::Vs), (48, Hole::Vs), (56, Hole::Fs), (66, Hole::Fs)];
+
+/// `r3d_src_buffer`: the loads and registers that point the fragment shader at the texture and sampler (addresses relative to the texture block).
+pub(crate) const SRC: [u32; 16] = [
+    0x70348003, 0x00520000, 0x00000040, 0x00000000, 0x40a9e002, 0x00000040,
+    0x00000000, 0x70348003, 0x00524000, 0x00000000, 0x00000000, 0x48a9e402,
+    0x00000000, 0x00000000, 0x40a9a701, 0x00000001,
+];
+pub(crate) const SRC_HOLES: [(usize, Hole); 4] = [(2, Hole::Tex), (5, Hole::Tex), (9, Hole::Tex), (12, Hole::Tex)];
+
+/// The texture descriptor (16 words) and the sampler (4 words) of `r3d_src_buffer`, as the 32 words Turnip's allocation holds (the rest zero), with markers for the source address (words 4, 5) and the size and pitch fields.
+pub(crate) const TEXTURE: [u32; 32] = [0x0c006880, 0x00228123, 0x20084000, 0x00000000, 0x00000000, 0x88880000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00060920, 0x00000060, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000];
+pub(crate) const TEX_WIDTH: (u32, u32) = (0, 0x7fff);
+pub(crate) const TEX_HEIGHT: (u32, u32) = (15, 0x3fff8000);
+pub(crate) const TEX_PITCH: (u32, u32) = (7, 0x1fffff80);
+/// The vertex-shader constant load of `r3d_coords` (indirect, two vec4): kept to check the direct form.
+pub(crate) const BLIT_COORDS_PKT: [u32; 4] = [0x70328003, 0x00a24000, 0x00001000, 0x99990000];
 /// `tu6_emit_blend` for one colour attachment, straight alpha: colour = src * src.a + dst * (1 - src.a), alpha = src.a + dst.a * (1 - src.a): appended after the setup, it replaces the setup's blend registers.
 pub(crate) const BLEND_OVER: [u32; 11] = [0x48a98d01, 0x00000001, 0x48880c01, 0x00000001, 0x40a98901, 0x00000101, 0x48886501, 0xffff0101, 0x40882002, 0x00000783, 0x07010706];
 /// `tu6_emit_blend` for one colour attachment, premultiplied alpha: colour = src + dst * (1 - src.a), alpha likewise: appended after the setup, it replaces the setup's blend registers.

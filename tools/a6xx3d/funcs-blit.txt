@@ -2,8 +2,12 @@ tu_clear_blit.cc	^enum r3d_type {	};
 tu_clear_blit.cc	^enum r3d_blit_param {	};
 tu_clear_blit.cc	^tu6_emit_blit_consts_load\b
 tu_clear_blit.cc	^fixup_dst_format\b
+tu_clear_blit.cc	^fixup_src_format\b
 tu_clear_blit.cc	^r3d_common\b
 tu_clear_blit.cc	^r3d_coords_raw\b
+tu_clear_blit.cc	^r3d_src_common\b
+tu_clear_blit.cc	^r3d_src_buffer\b
+tu_clear_blit.cc	^r3d_coords\b
 tu_clear_blit.cc	^r3d_setup\b
 tu_clear_blit.cc	^r3d_run\b
 tu_clear_blit.cc	^r3d_teardown\b
