@@ -8,3 +8,6 @@ tu_pipeline.cc	^tu6_emit_vpc_varying_modes\b
 tu_pipeline.cc	^tu6_emit_link_map\b
 tu_pipeline.cc	^tu6_setup_streamout\b
 tu_pipeline.cc	^tu6_emit_vpc\b
+tu_pipeline.cc	^tu_logic_op_reads_dst\b
+tu_pipeline.cc	^tu_blend_state_is_dual_src\b
+tu_pipeline.cc	^tu6_emit_blend\b

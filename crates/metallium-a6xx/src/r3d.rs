@@ -31,6 +31,17 @@ pub struct Pipeline3d {
     pub global: u64,
 }
 
+/// How the rectangle's colour combines with what is already in the target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blend {
+    /// The colour replaces the target's.
+    None,
+    /// Straight alpha: `src * a + dst * (1 - a)`.
+    Over,
+    /// Premultiplied alpha: `src + dst * (1 - a)`.
+    Premultiplied,
+}
+
 /// A linear RGBA8 render target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Target {
@@ -110,9 +121,21 @@ impl Pipeline3d {
     /// Fill `r` of `dst` with `rgba` (floats 0..1, converted by the pipeline to the target's 8-bit unorm). Everything from the state to the cache flush; `seq` is written to
     /// `scratch`'s completion word when the pixels are in memory.
     pub fn fill_rect<const N: usize>(&self, c: &mut CmdBuf<N>, scratch: &Scratch, seq: u32, dst: &Target, r: Rect, rgba: [f32; 4]) -> Result<(), Error> {
+        self.fill_rect_blend(c, scratch, seq, dst, r, rgba, Blend::None)
+    }
+
+    /// [`Pipeline3d::fill_rect`] combining the colour with the target's by `blend` (the alpha is `rgba[3]`; the target is read, so its cache lines must be coherent with the GPU).
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_rect_blend<const N: usize>(&self, c: &mut CmdBuf<N>, scratch: &Scratch, seq: u32, dst: &Target, r: Rect, rgba: [f32; 4], blend: Blend) -> Result<(), Error> {
         check(dst, &r)?;
         self.init(c);
         put_section(c, &SETUP, &SETUP_HOLES, self, None);
+        // (the blend state is written after the setup's own, which had it off)
+        match blend {
+            Blend::None => {}
+            Blend::Over => BLEND_OVER.iter().for_each(|&v| c.put(v)),
+            Blend::Premultiplied => BLEND_PREMUL.iter().for_each(|&v| c.put(v)),
+        }
         load_consts(c, CP_LOAD_STATE6_FRAG, SB6_FS_SHADER, &rgba.map(f32::to_bits));
         // the destination: the marker pitches (in units of 64 bytes) are replaced
         let mut d = DST;
@@ -236,6 +259,29 @@ mod tests {
         let mut small: CmdBuf<100> = CmdBuf::new();
         assert_eq!(P.fill_rect(&mut small, &SCRATCH, 1, &DST, R, [0.0; 4]), Err(Error::Overflow));
         let _ = &mut c;
+    }
+
+    #[test]
+    fn blending_appends_turnips_blend_state_after_the_setup() {
+        let mk = |b| {
+            let mut c: CmdBuf<1024> = CmdBuf::new();
+            P.fill_rect_blend(&mut c, &SCRATCH, 7, &DST, R, [0.0; 4], b).unwrap();
+            c.words().unwrap().to_vec()
+        };
+        let none = mk(Blend::None);
+        let over = mk(Blend::Over);
+        let pre = mk(Blend::Premultiplied);
+        assert_eq!(over.len(), none.len() + BLEND_OVER.len());
+        assert_eq!(pre.len(), none.len() + BLEND_PREMUL.len());
+        let at = INIT.len() + SETUP.len();
+        assert_eq!(&over[at..at + BLEND_OVER.len()], &BLEND_OVER);
+        assert_eq!(&over[..at], &none[..at]);
+        assert_eq!(&over[at + BLEND_OVER.len()..], &none[at..], "the rest is unchanged");
+        assert_ne!(BLEND_OVER, BLEND_PREMUL);
+        // SP_BLEND_CNTL (0xa989) says blend is enabled for target 0
+        let h = pkt4(0xA989, 1);
+        let i = over.iter().rposition(|&v| v == h).unwrap();
+        assert_eq!(over[i + 1] & 1, 1);
     }
 
     #[test]

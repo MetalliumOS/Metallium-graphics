@@ -50,11 +50,12 @@ static inline void tu_cs_emit_write_reg(struct tu_cs *cs, uint16_t reg, uint32_t
 #include "cs_macros.inc"   // tu_reg_value, a6xx-pack.xml.h and tu_cs_emit_regs: cut out of tu_cs.h by build.sh
 
 #define MAX_VERTEX_ATTRIBS 32
-typedef int VkResult;
-#define VK_SUCCESS 0
-typedef int VkSampleCountFlagBits;
-#define VK_SAMPLE_COUNT_1_BIT 1
-typedef int VkImageAspectFlags;
+#include <vulkan/vulkan_core.h>
+// the parts of Mesa's Vulkan runtime that the blend emitter reads
+struct vk_color_blend_attachment_state { bool blend_enable; uint8_t src_color_blend_factor, dst_color_blend_factor, color_blend_op, src_alpha_blend_factor, dst_alpha_blend_factor, alpha_blend_op, write_mask; };
+struct vk_color_blend_state { bool logic_op_enable; uint8_t logic_op; uint32_t color_write_enables; uint8_t attachment_count; struct vk_color_blend_attachment_state attachments[8]; float blend_constants[4]; };
+struct vk_color_attachment_location_state { uint8_t color_map[8]; };
+#define MESA_VK_ATTACHMENT_UNUSED 0xff
 
 enum global_shader {
    GLOBAL_SH_VS_BLIT, GLOBAL_SH_VS_CLEAR, GLOBAL_SH_FS_BLIT, GLOBAL_SH_FS_BLIT_ZSCALE, GLOBAL_SH_FS_COPY_MS, GLOBAL_SH_FS_COPY_MS_HALF,

@@ -107,3 +107,7 @@ pub(crate) const SHADERS: [u32; 64] = [
     0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
     0x00000000, 0x00000000, 0x00000000, 0x00000000,
 ];
+/// `tu6_emit_blend` for one colour attachment, straight alpha: colour = src * src.a + dst * (1 - src.a), alpha = src.a + dst.a * (1 - src.a): appended after the setup, it replaces the setup's blend registers.
+pub(crate) const BLEND_OVER: [u32; 11] = [0x48a98d01, 0x00000001, 0x48880c01, 0x00000001, 0x40a98901, 0x00000101, 0x48886501, 0xffff0101, 0x40882002, 0x00000783, 0x07010706];
+/// `tu6_emit_blend` for one colour attachment, premultiplied alpha: colour = src + dst * (1 - src.a), alpha likewise: appended after the setup, it replaces the setup's blend registers.
+pub(crate) const BLEND_PREMUL: [u32; 11] = [0x48a98d01, 0x00000001, 0x48880c01, 0x00000001, 0x40a98901, 0x00000101, 0x48886501, 0xffff0101, 0x40882002, 0x00000783, 0x07010701];

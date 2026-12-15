@@ -48,5 +48,13 @@ def shader(name):
     return ws
 sh = shader("vs") + shader("fs")
 out.append("/// The two shaders' binaries (ir3, from Mesa's compiler): the vertex shader (8 instructions) then the fragment shader (4 moves), 128 bytes each. A driver puts the image at a\n/// 128-byte aligned GPU address `a`: the vertex shader is at `a`, the fragment shader at `a + 128`.\npub(crate) const SHADERS: [u32; 64] = [\n" + "\n".join("    " + ", ".join(f"0x{w:08x}" for w in sh[i:i + 6]) + "," for i in range(0, 64, 6)) + "\n];")
+def blend(name):
+    m = re.search(r"^BLEND " + name + r" (\d+)\n((?:  0x.*\n)+)", txt, re.M)
+    ws = [int(x, 16) for x in re.findall(r"0x[0-9a-f]{8}", m.group(2))]
+    assert len(ws) == int(m.group(1))
+    return ws
+for nm, doc in (("OVER", "straight alpha: colour = src * src.a + dst * (1 - src.a), alpha = src.a + dst.a * (1 - src.a)"), ("PREMUL", "premultiplied alpha: colour = src + dst * (1 - src.a), alpha likewise")):
+    ws = blend(nm)
+    out.append(f"/// `tu6_emit_blend` for one colour attachment, {doc}: appended after the setup, it replaces the setup's blend registers.\npub(crate) const BLEND_{nm}: [u32; {len(ws)}] = [" + ", ".join(f"0x{w:08x}" for w in ws) + "];")
 open(sys.argv[2], "w").write("\n".join(out) + "\n")
 print("sections", init, setup - init, dst - color, "holes", {n: len(holes(a, b)) for n, a, b in (("INIT", 0, init), ("SETUP", init, setup), ("DST", color, dst))})

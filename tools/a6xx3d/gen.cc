@@ -104,6 +104,23 @@ int main() {
    printf("SECTIONS init %zu setup %zu color %zu dst %zu total %zu\n", init_end, setup_end, color_end, dst_end, cs.len());
    printf("WORDS\n");
    for (size_t i = 0; i < cs.len(); i++) printf("%zu 0x%08x\n", i, cs.start[i]);
+   // blend state (tu6_emit_blend) for one colour attachment, as the sections the driver appends after r3d_setup's
+   struct { const char *name; uint8_t sc, dc, sa, da; } modes[] = {
+      { "OVER", VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA },
+      { "PREMUL", VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA },
+   };
+   for (auto &m : modes) {
+      struct tu_cs b; b.device = &dev;
+      struct vk_color_blend_state cb = {};
+      cb.attachment_count = 1; cb.color_write_enables = 1;
+      cb.attachments[0] = { true, m.sc, m.dc, VK_BLEND_OP_ADD, m.sa, m.da, VK_BLEND_OP_ADD, 0xf };
+      struct vk_color_attachment_location_state cal = {};
+      for (auto &x : cal.color_map) x = MESA_VK_ATTACHMENT_UNUSED;
+      cal.color_map[0] = 0;
+      pipeline::tu6_emit_blend<A6XX>(&b, &cb, &cal, false, false, 0xffff);
+      printf("BLEND %s %zu\n", m.name, b.len());
+      for (size_t i = 0; i < b.len(); i++) printf("  0x%08x\n", b.start[i]);
+   }
    for (auto &kv : cmd.consts) { printf("CONST 0x%llx", (unsigned long long)kv.first); for (auto w : kv.second) printf(" 0x%08x", w); printf("\n"); }
    emit_bin("vs", dev.global_shader_variants[GLOBAL_SH_VS_CLEAR]);
    emit_bin("fs", dev.global_shader_variants[GLOBAL_SH_FS_CLEAR1]);

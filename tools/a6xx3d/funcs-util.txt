@@ -3,3 +3,7 @@ tu_cmd_buffer.h	^enum tu_cmd_ccu_state {	};
 tu_util.h	^tu_msaa_samples\b
 tu_util.h	^tu6_stage2opcode\b
 tu_util.h	^tu6_stage2shadersb\b
+tu_util.h	^tu6_rop\b
+tu_util.h	^tu6_blend_factor\b
+tu_util.h	^tu6_blend_op\b
+tu_util.h	^tu_blend_factor_is_dual_src\b
