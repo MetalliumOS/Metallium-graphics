@@ -401,6 +401,8 @@ impl Pipeline3d {
             return Err(Error::Rect);
         }
         self.start(c);
+        // the texture cache must not hold what the source used to be: the CPU rewrites the pictures this samples (the screen buffer) between draws
+        c.event(event::CACHE_INVALIDATE);
         let mut b = self.bases(Shaders::TexMesh, dst.addr);
         b.verts = verts;
         let mut w = SETUP_TEXMESH;
@@ -443,6 +445,7 @@ impl Pipeline3d {
             return Err(Error::Rect);
         }
         self.start(c);
+        c.event(event::CACHE_INVALIDATE);
         let b = self.bases(Shaders::Blit, dst.addr);
         put_section(c, &SETUP_BLIT, &SETUP_BLIT_HOLES, &b);
         put_blend(c, blend);
@@ -619,7 +622,7 @@ mod tests {
         // the blend state goes after the setup, as in the fill
         let o = blit((10, 20), Blend::Over);
         assert_eq!(o.len(), w.len() + BLEND_OVER.len());
-        let at_b = INIT.len() + SETUP_BLIT.len();
+        let at_b = INIT.len() + 2 + SETUP_BLIT.len();
         assert_eq!(&o[at_b..at_b + BLEND_OVER.len()], &BLEND_OVER);
     }
 
@@ -758,8 +761,8 @@ mod tests {
         assert_eq!(at(&w, P.texture), 2);
         assert_eq!(at(&w, P.texture + 64), 2);
         assert_eq!(at(&w, 0x0000_0007_1000_0040), 1);
-        assert_eq!(w[INIT.len() + TEXMESH_SIZE_AT], 192, "12 vertices of 16 bytes");
-        assert_eq!(w[INIT.len() + TEXMESH_STRIDE_AT], 16);
+        assert_eq!(w[INIT.len() + 2 + TEXMESH_SIZE_AT], 192, "12 vertices of 16 bytes");
+        assert_eq!(w[INIT.len() + 2 + TEXMESH_STRIDE_AT], 16);
         assert_eq!(w.iter().filter(|&&v| matches!(v >> 16, 0x1111 | 0x2222 | 0x3333 | 0x4444 | 0x7777 | 0x8888 | 0x9999 | 0xAAAA)).count(), 0, "no marker is left");
         assert!(w.windows(4).any(|x| x == [DRAW_TEXMESH[0], DRAW_TEXMESH[1], DRAW_TEXMESH[2], 12]));
         assert_eq!(textured_vertex_words(1.0, 2.0, 3.0, 4.0), [1.0f32.to_bits(), 2.0f32.to_bits(), 3.0f32.to_bits(), 4.0f32.to_bits()]);
