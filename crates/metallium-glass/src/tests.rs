@@ -255,3 +255,11 @@ fn clarity_shows_the_sharp_picture_at_the_rim_and_not_inside() {
     // deeper than the band both are the same
     assert_eq!(frosted[45 * W + 60], clear[45 * W + 60]);
 }
+
+#[test]
+fn isqrt_is_the_floor_of_the_square_root() {
+    for n in (0u64..200_000).chain([u32::MAX as u64 - 1, u32::MAX as u64, 1 << 32, (1 << 32) + 1, 1 << 40, (1 << 40) - 1, 123_456_789_012]) {
+        let r = isqrt(n);
+        assert!(r * r <= n && (r + 1) * (r + 1) > n, "{n}: {r}");
+    }
+}
