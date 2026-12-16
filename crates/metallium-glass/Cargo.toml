@@ -1,0 +1,11 @@
+[package]
+name = "metallium-glass"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Liquid glass for a pixel buffer: backdrop blur, refraction at the rim, tint and a specular edge (no_std, integer maths)"
+
+[dependencies]
+
+[lints]
+workspace = true
