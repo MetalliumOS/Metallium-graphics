@@ -657,14 +657,6 @@ fn a_list_survives_the_wire_and_draws_the_same() {
 }
 
 #[test]
-fn a_list_with_an_image_is_not_sent() {
-    let mut l = CommandList::new();
-    l.fill(DRect::new(0, 0, 4, 4), 1).unwrap();
-    l.blit(ImageId(1), 0, 0).unwrap();
-    assert_eq!(wire::encode(&l), Err(WireError::Image));
-}
-
-#[test]
 fn a_message_cut_short_or_added_to_is_refused() {
     for l in wire_lists(300) {
         let bytes = wire::encode(&l).unwrap();
@@ -744,8 +736,8 @@ fn a_message_that_claims_more_than_it_holds_costs_nothing() {
         Some(WireError::Tag(200))
     );
     assert_eq!(
-        wire::decode(&[1, 1, 0, 0, 0, 15], 10, 10).err(),
-        Some(WireError::Tag(15))
+        wire::decode(&[1, 1, 0, 0, 0, 17], 10, 10).err(),
+        Some(WireError::Tag(17))
     );
     let mut text = vec![wire::VERSION, 1, 0, 0, 0, 9];
     text.extend_from_slice(&[0; 12]); // x, y, scale
@@ -960,4 +952,13 @@ fn blend_hook_gets_translucent_fills_and_can_take_or_refuse_them() {
     let mut plain = background();
     render(&l, &NoImages, &mut Canvas::new(&mut plain, W, H, W));
     assert_eq!(px, plain, "a hook that refuses it leaves the canvas to draw it");
+}
+
+#[test]
+fn image_commands_survive_the_wire() {
+    let mut l = CommandList::new();
+    l.blit(ImageId(3), -4, 9).unwrap();
+    l.blit_scaled(ImageId(4), dr(1, 2, 30, 40), 6, 128).unwrap();
+    let back = metallium_draw::wire::decode(&metallium_draw::wire::encode(&l).unwrap(), 100, 1000).unwrap();
+    assert_eq!(back.commands(), l.commands());
 }

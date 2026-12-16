@@ -8,9 +8,9 @@
 //! list through the ordinary recording calls, so the list's own limits on commands and data apply, and nothing is allocated before it is read. Whatever it accepts is a
 //! list the renderers already take as it is (their own limits on coordinates apply when it is drawn).
 //!
-//! Version 1 has no images: a program has no way to name one of the compositor's yet, so a list that draws one is refused by [`encode`] and its tags are refused by
-//! [`decode`]. (A program that wants pixels sends them in a buffer.)
-use crate::{Cmd, CommandList, FaceId, Full, Pt, Rect};
+//! Images travel by number only: a list names an [`ImageId`] and the compositor decides what that is (the window service lets a program upload images for its own
+//! window under numbers it picks; a list that names one the compositor does not have draws nothing for it).
+use crate::{Cmd, CommandList, FaceId, Full, ImageId, Pt, Rect};
 use alloc::vec::Vec;
 
 /// The version byte at the start of a message.
@@ -31,7 +31,7 @@ pub enum WireError {
     Utf8,
     /// The list would pass its limits.
     Full(Full),
-    /// [`encode`] was given a list that draws an image.
+    /// (Unused since images travel by number; kept so matches written against version 1 still compile.)
     Image,
 }
 
@@ -49,6 +49,8 @@ const T_POLY: u8 = 11;
 const T_LINE: u8 = 12;
 const T_DISC: u8 = 13;
 const T_MONO: u8 = 14;
+const T_BLIT: u8 = 15;
+const T_BLIT_SCALED: u8 = 16;
 
 fn face_byte(f: FaceId) -> u8 {
     match f {
@@ -93,7 +95,7 @@ impl Out {
     }
 }
 
-/// `list` as a message, or [`WireError::Image`] if it draws an image.
+/// `list` as a message.
 pub fn encode(list: &CommandList) -> Result<Vec<u8>, WireError> {
     let mut o = Out(Vec::new());
     o.0.push(VERSION);
@@ -164,7 +166,19 @@ pub fn encode(list: &CommandList) -> Result<Vec<u8>, WireError> {
                 o.i(offset_y);
                 o.u(color);
             }
-            Cmd::Blit { .. } | Cmd::BlitScaled { .. } => return Err(WireError::Image),
+            Cmd::Blit { image, x, y } => {
+                o.0.push(T_BLIT);
+                o.u(image.0);
+                o.i(x);
+                o.i(y);
+            }
+            Cmd::BlitScaled { image, dst, radius, alpha } => {
+                o.0.push(T_BLIT_SCALED);
+                o.u(image.0);
+                o.r(dst);
+                o.i(radius);
+                o.u(alpha);
+            }
             Cmd::Text {
                 x,
                 y,
@@ -306,6 +320,8 @@ pub fn decode(
             T_PUSH_CLIP => l.push_clip(i.r()?),
             T_POP_CLIP => l.pop_clip(),
             T_FILL => l.fill(i.r()?, i.u()?),
+            T_BLIT => l.blit(ImageId(i.u()?), i.i()?, i.i()?),
+            T_BLIT_SCALED => l.blit_scaled(ImageId(i.u()?), i.r()?, i.i()?, i.u()?),
             T_FILL_BLEND => l.fill_blend(i.r()?, i.u()?, i.u()?),
             T_GRADIENT => l.gradient_v(i.r()?, i.u()?, i.u()?),
             T_FILL_ROUND => l.fill_round(i.r()?, i.i()?, i.u()?, i.u()?),
