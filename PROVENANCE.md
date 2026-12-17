@@ -1,6 +1,6 @@
 # Provenance
 
-Everything in this repository is written from scratch for Metallium-OS. The first crate (`metallium-swapchain`) is extracted from code of the same author in Eclipse-shell (a retired desktop of the project, its repository since removed) (`crates/eclipse-os/src/flip.rs` and `flip_frame`, Apache-2.0 OR MIT), generalised and given its own tests.
+Everything in this repository is written from scratch for MetalliumOS. The first crate (`metallium-swapchain`) is extracted from code of the same author in Eclipse-shell (a retired desktop of the project, its repository since removed) (`crates/eclipse-os/src/flip.rs` and `flip_frame`, Apache-2.0 OR MIT), generalised and given its own tests.
 
 ## `metallium-a6xx`
 

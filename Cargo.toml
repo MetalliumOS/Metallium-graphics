@@ -1,4 +1,4 @@
-# The graphics stack of Metallium-OS. See README.md.
+# The graphics stack of MetalliumOS. See README.md.
 [workspace]
 resolver = "2"
 members = ["crates/*"]
@@ -12,7 +12,7 @@ license = "Apache-2.0 OR MIT"
 panic = "abort"
 opt-level = "s"
 
-# The same hardening lints as the rest of Metallium-OS.
+# The same hardening lints as the rest of MetalliumOS.
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unsafe_code = "forbid"

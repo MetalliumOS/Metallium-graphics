@@ -1,8 +1,8 @@
 # Metallium-graphics
 
-> Part of [Metallium-OS](https://github.com/MetalliumOS). To build the whole system from one clone: `git clone --recursive https://github.com/MetalliumOS/Metallium-OS`.
+> Part of [MetalliumOS](https://github.com/MetalliumOS). To build the whole system from one clone: `git clone --recursive https://github.com/MetalliumOS/MetalliumOS`.
 
-The graphics stack of Metallium-OS: everything between the display drivers and the programs that is not a driver and not a window manager. Licensed Apache-2.0 OR MIT.
+The graphics stack of MetalliumOS: everything between the display drivers and the programs that is not a driver and not a window manager. Licensed Apache-2.0 OR MIT.
 
 **State: started 2026-12-11. Six crates; two used by the compositor.** See `docs/DESIGN.md` for what the stack is meant to be and in which order it gets there.
 

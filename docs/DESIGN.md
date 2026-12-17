@@ -5,7 +5,7 @@ Decided 2026-12-11: **a 2D stack first.** Software rendering, no GPU needed, run
 ## What there is
 | Layer | Where | Notes |
 |---|---|---|
-| Display drivers | `Metallium-kernel/user/src/gpu.rs`, `Metallium-os-rock3c`, `Metallium-fajita` | one framebuffer per tty plus a second one for tty 0; `GPU_FLUSH2`, `GPU_FLIP`, fences, async present (`proto::gpu`) |
+| Display drivers | `Metallium-kernel/user/src/gpu.rs`, `MetalliumOS-rock3c`, `Metallium-fajita` | one framebuffer per tty plus a second one for tty 0; `GPU_FLUSH2`, `GPU_FLIP`, fences, async present (`proto::gpu`) |
 | 2D canvas, regions, fonts | `Metallium-kernel/libs/metallium-gfx` | software, `no_std`, no `unsafe`, every primitive clipped |
 | Presenting | Eclipse (`flip.rs`, `flip_frame`) | this repository's first crate extracts the logic |
 | Toolkit | `Eclipse-ui` (retired; the greeter has its own `greeter-ui`) | widgets, theme, animation |
