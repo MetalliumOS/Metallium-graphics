@@ -18,7 +18,7 @@ The graphics stack of Metallium-OS: everything between the display drivers and t
 ## Where things are today
 * `metallium-gfx` (2D canvas, fonts, regions) is in `Metallium-kernel/libs`; every toolkit and the greeter depend on it by git revision. It moves here only when something is gained by it (`docs/DESIGN.md`, *Migration*).
 * The display drivers (virtio-gpu 2D, the ROCK 3C's VOP2, the phone's MDP) and the display protocol (`proto::gpu`) stay in the OS and the board repositories: they are drivers.
-* The compositor is Eclipse's (`Eclipse-shell`).
+* The compositor is Metallium-window-service's (`Metallium-window-service`).
 
 ## Build and test
 ```sh

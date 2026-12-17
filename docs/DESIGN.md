@@ -8,8 +8,8 @@ Decided 2026-12-11: **a 2D stack first.** Software rendering, no GPU needed, run
 | Display drivers | `Metallium-kernel/user/src/gpu.rs`, `Metallium-os-rock3c`, `Metallium-fajita` | one framebuffer per tty plus a second one for tty 0; `GPU_FLUSH2`, `GPU_FLIP`, fences, async present (`proto::gpu`) |
 | 2D canvas, regions, fonts | `Metallium-kernel/libs/metallium-gfx` | software, `no_std`, no `unsafe`, every primitive clipped |
 | Presenting | Eclipse (`flip.rs`, `flip_frame`) | this repository's first crate extracts the logic |
-| Toolkit | `Eclipse-ui` | widgets, theme, animation |
-| Compositor, window manager | `Eclipse-shell` | |
+| Toolkit | `Eclipse-ui` (retired; the greeter has its own `greeter-ui`) | widgets, theme, animation |
+| Compositor, window manager | `Metallium-window-service` (replaced `Eclipse-shell`, retired) | |
 
 ## What the stack is for
 1. **One way to present a frame** whatever the board: the compositor and the greeter ask a `Surface` to be shown and do not know whether it is a flip, a copy, a fence or a bounce through the host.
@@ -27,7 +27,7 @@ Decided 2026-12-11: **a 2D stack first.** Software rendering, no GPU needed, run
 6. Migration of `metallium-gfx` here, if wanted (below).
 
 ## Migration
-`metallium-gfx` is a dependency of Eclipse, the greeter, the toolkit and the kernel's user image, each by git revision of Metallium-kernel, and the build scripts of the boards patch its path. Moving it changes all of those. It moves when step 4 or 5 needs to change it substantially, in one step with all of them updated; until then this repository depends on it by revision where it needs it, and does not copy it.
+`metallium-gfx` is a dependency of the desktop, the greeter, the toolkit and the kernel's user image, each by git revision of Metallium-kernel, and the build scripts of the boards patch its path. Moving it changes all of those. It moves when step 4 or 5 needs to change it substantially, in one step with all of them updated; until then this repository depends on it by revision where it needs it, and does not copy it.
 
 ## Not in the first version
 3D, GPU command submission, a font rasteriser with outlines (the toolkit has its typeface), colour management, and anything that needs a kernel change.
