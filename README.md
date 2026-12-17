@@ -2,7 +2,7 @@
 
 > Part of [Metallium-OS](https://github.com/MetalliumOS). To build the whole system from one clone: `git clone --recursive https://github.com/MetalliumOS/Metallium-OS`.
 
-The graphics stack of Metallium-OS: everything between the display drivers and the toolkit that is not a driver and not a window manager. Licensed Apache-2.0 OR MIT.
+The graphics stack of Metallium-OS: everything between the display drivers and the programs that is not a driver and not a window manager. Licensed Apache-2.0 OR MIT.
 
 **State: started 2026-12-11. Six crates; two used by the compositor.** See `docs/DESIGN.md` for what the stack is meant to be and in which order it gets there.
 
@@ -16,7 +16,7 @@ The graphics stack of Metallium-OS: everything between the display drivers and t
 | `metallium-a6xx` | Command streams for Qualcomm Adreno A6xx GPUs: the packet headers, a command buffer, the 2D engine's solid fill and copy, and the arithmetic for drawing into a buffer whose rows are not a multiple of 64 bytes apart (the phone screen's). Touches no hardware: a board's driver gives it GPU addresses and puts what it returns on its ring. Register numbers from Mesa (MIT) | working, 8 tests: header parity against its definition and hand-worked values; the fill and copy lists field by field; bad arguments refused and nothing written; every row grouping of three strides, 140 start rows and 70 heights addresses each pixel it should exactly once. Run on a OnePlus 6T: the same pixels as the driver's own code it replaced |
 
 ## Where things are today
-* `metallium-gfx` (2D canvas, fonts, regions) is in `Metallium-kernel/libs`; every toolkit and the greeter depend on it by git revision. It moves here only when something is gained by it (`docs/DESIGN.md`, *Migration*).
+* `metallium-gfx` (2D canvas, fonts, regions) is in `Metallium-kernel/libs`; the desktop, the greeter and the kernel's user image depend on it by git revision. It moves here only when something is gained by it (`docs/DESIGN.md`, *Migration*).
 * The display drivers (virtio-gpu 2D, the ROCK 3C's VOP2, the phone's MDP) and the display protocol (`proto::gpu`) stay in the OS and the board repositories: they are drivers.
 * The compositor is Metallium-window-service's (`Metallium-window-service`).
 
