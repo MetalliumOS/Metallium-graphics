@@ -7,7 +7,7 @@ description = "Executes a metallium-draw command list on a metallium-gfx canvas 
 
 [dependencies]
 metallium-draw = { path = "../metallium-draw" }
-metallium-gfx = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "d6a78df" }
+metallium-gfx = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "a1fab94" }
 
 [lints]
 workspace = true
