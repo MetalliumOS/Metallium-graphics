@@ -271,6 +271,11 @@ impl Pipeline3d {
     }
 
     fn start<const N: usize>(&self, c: &mut CmdBuf<N>) {
+        // The colour cache keeps lines of the targets drawn before (each list flushes it at its end, which writes them back but keeps them): drawing into another picture
+        // without dropping them lost some of its lines, while old pixels landed there instead (whole rows of a 32 x 48 blur level stayed as they were, measured on the
+        // phone). The 2D path's prelude drops them the same way.
+        c.event(event::PC_CCU_INVALIDATE_COLOR);
+        c.event(event::PC_CCU_INVALIDATE_DEPTH);
         if self.with_init {
             self.init(c);
         }
@@ -469,6 +474,9 @@ mod tests {
     const SCRATCH: Scratch = Scratch { addr: 0x0000_0003_0000_1000 };
     const DST: Target = Target { addr: 0x0000_0004_8765_0000, pitch: 4352, height: 2340 };
 
+    /// The two events every 3D operation starts with (2 words each): the colour and depth caches dropped.
+    const PRE: usize = 4;
+
     fn stream(r: Rect, rgba: [f32; 4]) -> Words {
         let mut c: CmdBuf<1024> = CmdBuf::new();
         P.fill_rect(&mut c, &SCRATCH, 7, &DST, r, rgba).unwrap();
@@ -527,6 +535,21 @@ mod tests {
     }
 
     #[test]
+    fn every_operation_starts_by_dropping_the_colour_cache() {
+        let ev = |e: u32| [pkt7(crate::cmd::op::CP_EVENT_WRITE, 1), e];
+        let first: [u32; PRE] = [ev(event::PC_CCU_INVALIDATE_COLOR), ev(event::PC_CCU_INVALIDATE_DEPTH)].concat().try_into().unwrap();
+        let fill = stream(R, [0.0; 4]).0;
+        let tri = tri(&TRI, Blend::None).unwrap();
+        let mesh = mesh(0x1000_0040, 3, CLIP, IDENT, Blend::None).unwrap();
+        let tex = textured(3, &SRC, Blend::None).unwrap();
+        let blit = blit((0, 0), Blend::None);
+        for w in [&fill, &tri, &mesh, &tex, &blit] {
+            assert_eq!(&w[..PRE], &first);
+            assert_eq!(w[PRE], INIT[0], "then the static state");
+        }
+    }
+
+    #[test]
     fn the_stream_ends_with_the_draw_the_teardown_and_the_flushes() {
         let w = stream(R, [0.0; 4]).0;
         let n = w.len();
@@ -568,7 +591,7 @@ mod tests {
         let pre = mk(Blend::Premultiplied);
         assert_eq!(over.len(), none.len() + BLEND_OVER.len());
         assert_eq!(pre.len(), none.len() + BLEND_PREMUL.len());
-        let at = INIT.len() + SETUP.len();
+        let at = PRE + INIT.len() + SETUP.len();
         assert_eq!(&over[at..at + BLEND_OVER.len()], &BLEND_OVER);
         assert_eq!(&over[..at], &none[..at]);
         assert_eq!(&over[at + BLEND_OVER.len()..], &none[at..], "the rest is unchanged");
@@ -622,7 +645,7 @@ mod tests {
         // the blend state goes after the setup, as in the fill
         let o = blit((10, 20), Blend::Over);
         assert_eq!(o.len(), w.len() + BLEND_OVER.len());
-        let at_b = INIT.len() + 2 + SETUP_BLIT.len();
+        let at_b = PRE + INIT.len() + 2 + SETUP_BLIT.len();
         assert_eq!(&o[at_b..at_b + BLEND_OVER.len()], &BLEND_OVER);
     }
 
@@ -671,7 +694,7 @@ mod tests {
         assert_eq!(&w[d + 4..d + 6], &TEARDOWN);
         // blending is the same words as for the rectangle, after the setup
         let o = tri(&TRI, Blend::Over).unwrap();
-        let at_b = INIT.len() + SETUP_TRI.len();
+        let at_b = PRE + INIT.len() + SETUP_TRI.len();
         assert_eq!(&o[at_b..at_b + BLEND_OVER.len()], &BLEND_OVER);
     }
 
@@ -712,9 +735,9 @@ mod tests {
     fn a_mesh_has_the_vertex_buffer_the_scissor_the_transform_and_the_count() {
         let w = mesh(0x0000_0007_1000_0040, 30, CLIP, Transform { x_add: 3.0, y_mul: 0.5, y_add: 0.25 }, Blend::None).unwrap();
         assert_eq!(at(&w, 0x0000_0007_1000_0040), 1, "the vertex buffer's address, once");
-        let i = INIT.len() + MESH_SIZE_AT;
+        let i = PRE + INIT.len() + MESH_SIZE_AT;
         assert_eq!(w[i], 360, "30 vertices of 12 bytes");
-        assert_eq!(w[INIT.len() + MESH_STRIDE_AT], 12);
+        assert_eq!(w[PRE + INIT.len() + MESH_STRIDE_AT], 12);
         assert_eq!(at(&w, P.shaders + 128 * 6), 2, "the mesh vertex shader");
         assert_eq!(at(&w, P.shaders + 128 * 5), 2, "the triangle's fragment shader");
         // the scissor is after the setup and has the clip's corners
@@ -729,7 +752,7 @@ mod tests {
         assert_eq!(DRAW_MESH[1], DRAW_TRI[1], "a triangle list, as for the triangle");
         // blending is the same words as for the rectangle
         let o = mesh(0x1000_0040, 3, CLIP, IDENT, Blend::Over).unwrap();
-        let at_b = INIT.len() + SETUP_MESH.len();
+        let at_b = PRE + INIT.len() + SETUP_MESH.len();
         assert_eq!(&o[at_b..at_b + BLEND_OVER.len()], &BLEND_OVER);
     }
 
@@ -761,8 +784,8 @@ mod tests {
         assert_eq!(at(&w, P.texture), 2);
         assert_eq!(at(&w, P.texture + 64), 2);
         assert_eq!(at(&w, 0x0000_0007_1000_0040), 1);
-        assert_eq!(w[INIT.len() + 2 + TEXMESH_SIZE_AT], 192, "12 vertices of 16 bytes");
-        assert_eq!(w[INIT.len() + 2 + TEXMESH_STRIDE_AT], 16);
+        assert_eq!(w[PRE + INIT.len() + 2 + TEXMESH_SIZE_AT], 192, "12 vertices of 16 bytes");
+        assert_eq!(w[PRE + INIT.len() + 2 + TEXMESH_STRIDE_AT], 16);
         assert_eq!(w.iter().filter(|&&v| matches!(v >> 16, 0x1111 | 0x2222 | 0x3333 | 0x4444 | 0x7777 | 0x8888 | 0x9999 | 0xAAAA)).count(), 0, "no marker is left");
         assert!(w.windows(4).any(|x| x == [DRAW_TEXMESH[0], DRAW_TEXMESH[1], DRAW_TEXMESH[2], 12]));
         assert_eq!(textured_vertex_words(1.0, 2.0, 3.0, 4.0), [1.0f32.to_bits(), 2.0f32.to_bits(), 3.0f32.to_bits(), 4.0f32.to_bits()]);
