@@ -44,6 +44,9 @@ pub enum Blend {
     Over,
     /// Premultiplied alpha: `src + dst * (1 - a)`.
     Premultiplied,
+    /// The source scaled by a constant, the target's pixels dropped: `src * k / 255`, alpha too (a premultiplied picture faded by `k`, drawn into an empty
+    /// picture first; that one is then drawn [`Premultiplied`](Self::Premultiplied)).
+    Scaled(u8),
 }
 
 /// A linear RGBA8 render target.
@@ -196,12 +199,27 @@ fn load_consts<const N: usize>(c: &mut CmdBuf<N>, opcode: u32, block: u32, data:
     }
 }
 
+/// `RB_MRT0_BLEND_CONTROL` for [`Blend::Scaled`]: RGB source factor CONSTANT_ALPHA (bits 0-4), opcode ADD, destination factor ZERO (bits 8-12), and the same for alpha
+/// (bits 16-20, 24-28).
+const BLEND_SCALED_CONTROL: u32 = 14 | 14 << 16;
+/// The blend constant's alpha (`RB_BLEND_ALPHA_F32`, a float).
+const RB_BLEND_ALPHA_F32: u32 = 0x8863;
+
 fn put_blend<const N: usize>(c: &mut CmdBuf<N>, blend: Blend) {
     // (the blend state is written after the setup's own, which had it off)
     match blend {
         Blend::None => {}
         Blend::Over => BLEND_OVER.iter().for_each(|&v| c.put(v)),
         Blend::Premultiplied => BLEND_PREMUL.iter().for_each(|&v| c.put(v)),
+        Blend::Scaled(k) => {
+            // (Turnip's premultiplied state, its last word the blend control: colour and alpha both CONSTANT_ALPHA (14) times the source plus ZERO times the target;
+            // the constant in RB_BLEND_ALPHA_F32)
+            let n = BLEND_PREMUL.len();
+            BLEND_PREMUL[..n - 1].iter().for_each(|&v| c.put(v));
+            c.put(BLEND_SCALED_CONTROL);
+            c.put(pkt4(RB_BLEND_ALPHA_F32, 1));
+            c.put((k as f32 / 255.0).to_bits());
+        }
     }
 }
 
@@ -600,6 +618,25 @@ mod tests {
         let h = pkt4(0xA989, 1);
         let i = over.iter().rposition(|&v| v == h).unwrap();
         assert_eq!(over[i + 1] & 1, 1);
+    }
+
+    #[test]
+    fn scaled_blending_is_premultiplied_with_a_constant_factor_and_no_target() {
+        let mk = |b| {
+            let mut c: CmdBuf<1024> = CmdBuf::new();
+            P.fill_rect_blend(&mut c, &SCRATCH, 7, &DST, R, [0.0; 4], b).unwrap();
+            c.words().unwrap().to_vec()
+        };
+        let pre = mk(Blend::Premultiplied);
+        let half = mk(Blend::Scaled(51));
+        let at = PRE + INIT.len() + SETUP.len();
+        let n = BLEND_PREMUL.len();
+        assert_eq!(&half[at..at + n - 1], &BLEND_PREMUL[..n - 1], "Turnip's state, the control word last");
+        assert_eq!(BLEND_PREMUL[n - 3], pkt4(0x8820, 2), "the control word is RB_MRT0_BLEND_CONTROL");
+        assert_eq!(half[at + n - 1], 0x000E_000E, "CONSTANT_ALPHA x source + ZERO x target, colour and alpha");
+        assert_eq!(half[at + n], pkt4(0x8863, 1));
+        assert_eq!(f32::from_bits(half[at + n + 1]), 0.2);
+        assert_eq!(&half[at + n + 2..], &pre[at + n..], "the rest is unchanged");
     }
 
     const SRC: Source = Source { addr: 0x0000_0006_4000_0040, pitch: 1024, width: 256, height: 512 };
