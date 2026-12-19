@@ -1,6 +1,6 @@
 //! A pixel buffer and its presentation.
 //!
-//! [`BufferDesc`] says what a buffer of pixels looks like (size, row length, format) and checks it, so that a compositor, a greeter and a console agree and
+//! [`BufferDesc`] says what a buffer of pixels looks like (size, row length, format) and checks it, so that a compositor and a console agree and
 //! nobody indexes past the end. [`Presenter`] shows frames of such a buffer through the display driver and keeps the three ways the driver has of taking a
 //! frame behind one interface:
 //!
