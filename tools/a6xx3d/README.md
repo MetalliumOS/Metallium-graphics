@@ -1,6 +1,6 @@
 # a6xx3d
 
-Makes `crates/metallium-a6xx/src/r3d_words.rs`: the command words Mesa's Turnip driver emits for one solid rectangle drawn with the Adreno 630's 3D pipeline.
+Makes `crates/metallium-a6xx/src/r3d_words.rs`: the command words Mesa's Turnip driver emits for drawing with the Adreno 630's 3D pipeline: a solid rectangle, blend state, a textured rectangle, a triangle and meshes.
 
 Nothing of Mesa is stored here. `build.sh` takes Mesa 24.3.x source tree and
 1. pulls the named functions (`funcs-*.txt`: `tu6_init_hw`, `r3d_common`, `r3d_setup`, `tu6_emit_xs`, `tu6_emit_vpc`, `tu6_emit_fs_inputs`, ...) out of `src/freedreno/vulkan/*.cc` with `extract.py`,
