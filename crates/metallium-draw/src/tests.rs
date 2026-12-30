@@ -149,3 +149,29 @@ fn damage_of_the_other_commands() {
     assert_eq!(d[2], Rect::new(1, 2, 18, 10));
     assert!(d[3].contains(10, 10) && d[3].contains(6, 10) && d[3].contains(14, 10));
 }
+
+/// Every id is a picture 8 by 8.
+struct Eight;
+impl Images for Eight {
+    fn image(&self, _: ImageId) -> Option<ImageRef<'_>> {
+        Some(ImageRef { px: &[0; 64], w: 8, h: 8, stride: 8 })
+    }
+}
+
+#[test]
+fn with_images_kept_a_small_change_over_a_picture_is_small() {
+    use alloc::vec::Vec;
+    let list = |w: i32| {
+        let mut l = CommandList::new();
+        l.blit_scaled(ImageId(1), Rect::new(0, 0, 8, 8), 0, 255).unwrap();
+        l.fill(Rect::new(1, 1, w, 1), 0xFFFFFF).unwrap();
+        l
+    };
+    let frame = |w| Frame::new(list(w), &Eight, &Fixed);
+    let (a, b) = (frame(2), frame(3));
+    let whole = Rect::new(0, 0, 8, 8);
+    assert!(a.diff(&b).contains(&whole), "the picture is not trusted");
+    let kept: Vec<Rect> = a.diff_images_kept(&b);
+    assert_eq!(kept, [Rect::new(1, 1, 2, 1), Rect::new(1, 1, 3, 1)]);
+    assert!(a.diff_images_kept(&frame(2)).is_empty());
+}

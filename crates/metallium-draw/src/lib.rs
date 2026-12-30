@@ -365,9 +365,20 @@ impl Frame {
     /// * a command that reads an image is never taken as unchanged, as the image's pixels may have changed under the same id;
     /// * clip commands in the part that differs change what the commands after them do, so then everything from the first difference on is included.
     pub fn diff(&self, newer: &Frame) -> Vec<Rect> {
+        self.diff_where(newer, false)
+    }
+
+    /// As [`diff`](Frame::diff), for a caller that draws everything again itself when an image's pixels change: a command that reads an image is then as unchanged as
+    /// any other, and a small change over a large picture is a small rectangle.
+    pub fn diff_images_kept(&self, newer: &Frame) -> Vec<Rect> {
+        self.diff_where(newer, true)
+    }
+
+    fn diff_where(&self, newer: &Frame, images_kept: bool) -> Vec<Rect> {
         let (n_old, n_new) = (self.list.len(), newer.list.len());
-        let same =
-            |i: usize, j: usize| !self.reads_image(i) && self.list.same_command(i, &newer.list, j);
+        let same = |i: usize, j: usize| {
+            (images_kept || !self.reads_image(i)) && self.list.same_command(i, &newer.list, j)
+        };
         let mut p = 0;
         while p < n_old.min(n_new) && same(p, p) {
             p += 1;
