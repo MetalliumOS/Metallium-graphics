@@ -1,8 +1,8 @@
 # Canvas performance (design step 4)
 
-The benchmark is `make gfx-bench` in Metallium-kernel (`user/src/gfxbench.rs`, conductor mode `only=18`): each line is one `metallium-gfx` primitive on a 1080 x 2340 canvas (the phone's screen), the mean time of one call and the speed in megapixels a second. On the phone it runs from a build with `FAJITA_ONLY=18 FAJITA_SELFTEST=1` (see Metallium-fajita's `PORT-PLAN.md`); QEMU's CPU is emulated, so only the phone's numbers are real. A frame at 60 Hz has 16.7 ms.
+The benchmark is `make gfx-bench` in Metallium-kernel (`user/src/gfxbench.rs`, conductor mode `only=18`): each line is one `metallium-gfx` primitive on a 1080 x 2340 canvas (the phone's screen), the mean time of one call and the speed in megapixels a second. On the phone it runs from a build with `FAJITA_ONLY=18 FAJITA_SELFTEST=1` (see the board overlay's `PORT-PLAN.md`); QEMU's CPU is emulated, so only the phone's numbers are real. A frame at 60 Hz has 16.7 ms.
 
-## OnePlus 6T, 2026-12-11 (conductor on whichever core the scheduler gave it; runs vary by about 20 %)
+## The phone, 2026-12-11 (conductor on whichever core the scheduler gave it; runs vary by about 20 %)
 
 | Primitive | Before (ms) | After (ms) | Change |
 |---|---|---|---|
@@ -17,7 +17,7 @@ The benchmark is `make gfx-bench` in Metallium-kernel (`user/src/gfxbench.rs`, c
 | `fill_disc` r=200 | 0.11 | 0.07 | |
 | a typical frame (gradient, three cards with shadows and text, a rounded blit) | not measured | 30.5 | |
 
-The typical frame is still two frames' worth at 60 Hz when everything is redrawn; the compositor only redraws damaged rectangles, and the blend rows are now limited by memory traffic more than by arithmetic.
+The typical frame is still two frames' worth at 60 Hz when everything is redrawn; the compositor only redraws what changed, and the blend rows are now limited by memory traffic more than by arithmetic.
 
 ## What was changed (all exact: the output is bit for bit what it was)
 * `blend`: red and blue in the two 16-bit lanes of one word, `fill_blend` and translucent spans two pixels at a time in a 64-bit word.
