@@ -29,3 +29,12 @@ pub fn place(wptr: u32, size: u32, n: u32) -> Option<Place> {
         wptr: if end == size { 0 } else { end },
     })
 }
+
+/// Whether `n` dwords may be put at `wptr` while the reader is at `rptr`: everything the list takes (with what is padded up to the ring's end, when it does not fit
+/// there) has been read. One dword is always left free, so that a full ring does not look like an empty one. Every list waits for this: one written over dwords not
+/// yet read hangs the GPU.
+pub fn room(rptr: u32, wptr: u32, size: u32, n: u32) -> bool {
+    let Some(p) = place(wptr, size, n) else { return false };
+    let need = n + p.pad.map_or(0, |(_, len)| len);
+    need <= (rptr + size - wptr - 1) % size
+}

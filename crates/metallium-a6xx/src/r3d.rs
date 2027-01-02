@@ -294,6 +294,10 @@ impl Pipeline3d {
         // phone). The 2D path's prelude drops them the same way.
         c.event(event::PC_CCU_INVALIDATE_COLOR);
         c.event(event::PC_CCU_INVALIDATE_DEPTH);
+        self.state(c);
+    }
+
+    fn state<const N: usize>(&self, c: &mut CmdBuf<N>) {
         if self.with_init {
             self.init(c);
         }
@@ -358,11 +362,44 @@ impl Pipeline3d {
         c.words().map(|_| ())
     }
 
+    /// Before the first [`mesh_draw`](Self::mesh_draw) or [`textured_mesh_draw`](Self::textured_mesh_draw) of a batch into one target: wait for what was drawn
+    /// before and drop what the colour caches hold of it.
+    pub fn begin<const N: usize>(&self, c: &mut CmdBuf<N>) {
+        c.wait_for_idle();
+        c.event(event::PC_CCU_INVALIDATE_COLOR);
+        c.event(event::PC_CCU_INVALIDATE_DEPTH);
+    }
+
+    /// After a batch's last draw: the colour cache goes to memory, and the completion word is written (`seq`), which the driver waits for.
+    pub fn end<const N: usize>(c: &mut CmdBuf<N>, scratch: &Scratch, seq: u32) {
+        c.event_ts(event::PC_CCU_FLUSH_COLOR_TS, scratch.addr + CCU_FLUSH_OFFSET, seq);
+        c.event_ts(event::CACHE_FLUSH_TS, scratch.addr + CACHE_FLUSH_OFFSET, seq);
+        c.event_ts(event::CACHE_FLUSH_TS, scratch.addr + COMPLETION_OFFSET, seq);
+    }
+
     /// Draw `count` vertices (a multiple of 3) of a triangle list that the GPU reads from `verts` (each [`VERTEX_BYTES`] bytes, see [`vertex_words`]; a multiple of 4 as an address) into `dst`,
     /// colours interpolated between the corners, combined with what is in `dst` by `blend`. The positions go through `t` first. Nothing outside `clip` (in `dst`'s pixels) is written, however wrong
     /// the vertices are. The vertex data must be in memory the GPU reads coherently (the driver cleans it before).
     #[allow(clippy::too_many_arguments)]
     pub fn mesh<const N: usize>(&self, c: &mut CmdBuf<N>, scratch: &Scratch, seq: u32, dst: &Target, clip: Rect, verts: u64, count: u32, t: Transform, blend: Blend) -> Result<(), Error> {
+        Self::check_mesh(dst, clip, verts, count, t)?;
+        self.start(c);
+        self.mesh_body(c, dst, clip, verts, count, t, blend);
+        Self::end(c, scratch, seq);
+        c.words().map(|_| ())
+    }
+
+    /// [`mesh`](Self::mesh) as one draw of a batch ([`begin`](Self::begin), draws into the same target, [`end`](Self::end)): nothing is flushed or waited for.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mesh_draw<const N: usize>(&self, c: &mut CmdBuf<N>, dst: &Target, clip: Rect, verts: u64, count: u32, t: Transform, blend: Blend) -> Result<(), Error> {
+        Self::check_mesh(dst, clip, verts, count, t)?;
+        self.state(c);
+        self.mesh_body(c, dst, clip, verts, count, t, blend);
+        c.wait_for_idle();
+        c.words().map(|_| ())
+    }
+
+    fn check_mesh(dst: &Target, clip: Rect, verts: u64, count: u32, t: Transform) -> Result<(), Error> {
         check_target(dst)?;
         let width = (dst.pitch / 4).min(0x4000);
         if clip.w == 0 || clip.h == 0 || clip.x + clip.w > width || clip.y + clip.h > dst.height.min(0x4000) {
@@ -374,7 +411,11 @@ impl Pipeline3d {
         if count == 0 || !count.is_multiple_of(3) || count > 0xFFFF || ![t.x_add, t.y_mul, t.y_add].iter().all(|v| v.is_finite()) {
             return Err(Error::Rect);
         }
-        self.start(c);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mesh_body<const N: usize>(&self, c: &mut CmdBuf<N>, dst: &Target, clip: Rect, verts: u64, count: u32, t: Transform, blend: Blend) {
         let mut b = self.bases(Shaders::Mesh, dst.addr);
         b.verts = verts;
         let mut w = SETUP_MESH;
@@ -399,16 +440,31 @@ impl Pipeline3d {
         for v in TEARDOWN {
             c.put(v);
         }
-        c.event_ts(event::PC_CCU_FLUSH_COLOR_TS, scratch.addr + CCU_FLUSH_OFFSET, seq);
-        c.event_ts(event::CACHE_FLUSH_TS, scratch.addr + CACHE_FLUSH_OFFSET, seq);
-        c.event_ts(event::CACHE_FLUSH_TS, scratch.addr + COMPLETION_OFFSET, seq);
-        c.words().map(|_| ())
     }
 
     /// [`Pipeline3d::mesh`] with a texture: each vertex ([`TEXTURED_VERTEX_BYTES`] bytes, [`textured_vertex_words`]) has a place in `src` and the pixels take the (interpolated) texel there, combined with `dst`
     /// by `blend`. The driver must have written [`texture_block_filtered`] of `src` to [`Pipeline3d::texture`]. Places outside the image take the nearest edge texel.
     #[allow(clippy::too_many_arguments)]
     pub fn textured_mesh<const N: usize>(&self, c: &mut CmdBuf<N>, scratch: &Scratch, seq: u32, dst: &Target, clip: Rect, verts: u64, count: u32, src: &Source, t: Transform, blend: Blend) -> Result<(), Error> {
+        Self::check_textured(dst, clip, verts, count, src, t)?;
+        self.start(c);
+        self.textured_body(c, dst, clip, verts, count, t, blend);
+        Self::end(c, scratch, seq);
+        c.words().map(|_| ())
+    }
+
+    /// [`textured_mesh`](Self::textured_mesh) as one draw of a batch (see [`mesh_draw`](Self::mesh_draw)). Each draw of a batch needs its own
+    /// [`texture`](Self::texture) block: the GPU reads it when it draws.
+    #[allow(clippy::too_many_arguments)]
+    pub fn textured_mesh_draw<const N: usize>(&self, c: &mut CmdBuf<N>, dst: &Target, clip: Rect, verts: u64, count: u32, src: &Source, t: Transform, blend: Blend) -> Result<(), Error> {
+        Self::check_textured(dst, clip, verts, count, src, t)?;
+        self.state(c);
+        self.textured_body(c, dst, clip, verts, count, t, blend);
+        c.wait_for_idle();
+        c.words().map(|_| ())
+    }
+
+    fn check_textured(dst: &Target, clip: Rect, verts: u64, count: u32, src: &Source, t: Transform) -> Result<(), Error> {
         check_target(dst)?;
         let width = (dst.pitch / 4).min(0x4000);
         if clip.w == 0 || clip.h == 0 || clip.x + clip.w > width || clip.y + clip.h > dst.height.min(0x4000) {
@@ -423,7 +479,11 @@ impl Pipeline3d {
         if count == 0 || !count.is_multiple_of(3) || count > 0xFFFF || ![t.x_add, t.y_mul, t.y_add].iter().all(|v| v.is_finite()) {
             return Err(Error::Rect);
         }
-        self.start(c);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn textured_body<const N: usize>(&self, c: &mut CmdBuf<N>, dst: &Target, clip: Rect, verts: u64, count: u32, t: Transform, blend: Blend) {
         // the texture cache must not hold what the source used to be: the CPU rewrites the pictures this samples (the screen buffer) between draws
         c.event(event::CACHE_INVALIDATE);
         let mut b = self.bases(Shaders::TexMesh, dst.addr);
@@ -450,10 +510,6 @@ impl Pipeline3d {
         for v in TEARDOWN {
             c.put(v);
         }
-        c.event_ts(event::PC_CCU_FLUSH_COLOR_TS, scratch.addr + CCU_FLUSH_OFFSET, seq);
-        c.event_ts(event::CACHE_FLUSH_TS, scratch.addr + CACHE_FLUSH_OFFSET, seq);
-        c.event_ts(event::CACHE_FLUSH_TS, scratch.addr + COMPLETION_OFFSET, seq);
-        c.words().map(|_| ())
     }
 
     /// Copy the `r.w` x `r.h` pixels at `src_xy` of `src` to `r` of `dst` by drawing a textured rectangle (the source is sampled with nearest filtering, so this is a copy), combined with

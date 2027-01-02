@@ -419,3 +419,37 @@ fn ring_placement_over_many_lists_stays_inside_and_covers_every_dword() {
         "every dword of the ring was written (by a list or by padding)"
     );
 }
+
+#[test]
+fn nothing_unread_is_ever_written_over_when_lists_wait_for_room() {
+    // a ring filled faster than it is read: lists of every size, the reader a few dwords at a time
+    let size = 8192u32;
+    let (mut rptr, mut wptr) = (0u32, 0u32);
+    let mut unread = vec![false; size as usize];
+    let read = |rptr: &mut u32, wptr: u32, unread: &mut Vec<bool>, n: u32| {
+        for _ in 0..n {
+            if *rptr == wptr {
+                break;
+            }
+            unread[*rptr as usize] = false;
+            *rptr = (*rptr + 1) % size;
+        }
+    };
+    let mut waited = 0;
+    for i in 0..20_000u32 {
+        // (mostly a draw's list, now and then the short one that ends a batch)
+        let n = if i % 37 == 0 { 15 } else { 380 + i % 60 };
+        while !room(rptr, wptr, size, n) {
+            read(&mut rptr, wptr, &mut unread, 13);
+            waited += 1;
+        }
+        let at = place(wptr, size, n).unwrap();
+        for d in at.pad.map_or(0..0, |(from, len)| from..from + len).chain(at.start..at.start + n) {
+            assert!(!unread[d as usize], "list {i} written over dword {d} not yet read");
+            unread[d as usize] = true;
+        }
+        wptr = at.wptr;
+        read(&mut rptr, wptr, &mut unread, 100);
+    }
+    assert!(waited > 1000, "the ring was full often enough to test it");
+}
