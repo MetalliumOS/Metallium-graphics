@@ -4,6 +4,7 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 use metallium_draw::{
     sane_alpha, sane_blur, sane_coord, sane_len, sane_pt, sane_radius, sane_rect, Cmd, CommandList,
     FaceId, ImageRef, Images, Measure, Rect as DRect,
@@ -11,6 +12,76 @@ use metallium_draw::{
 use metallium_gfx::font;
 use metallium_gfx::typeface::{self, Face};
 use metallium_gfx::{Canvas, Rect};
+
+pub mod emoji;
+
+/// How large text is, in percent of its faces' own size (larger text for who reads with difficulty).
+static TEXT_SCALE: AtomicU32 = AtomicU32::new(100);
+
+/// Draw and measure proportional text at `percent` (100 to 150) of its size from now on, in this program.
+pub fn set_text_scale(percent: u32) {
+    TEXT_SCALE.store(percent.clamp(100, 150), Ordering::Relaxed);
+}
+
+pub fn text_scale() -> i32 {
+    TEXT_SCALE.load(Ordering::Relaxed) as i32
+}
+
+/// A character of a line of text, and where its ink goes.
+enum Piece<'a> {
+    Glyph(&'a typeface::Glyph, char, DRect),
+    Emoji(usize, DRect),
+}
+
+/// The pieces of `s` in `face` at `sc` percent, its line box's top left at (x, y).
+fn pieces<'a>(face: &'a Face, x: i64, y: i32, sc: i32, s: &'a str) -> impl Iterator<Item = Piece<'a>> + 'a {
+    let mut pen = x * 16;
+    s.chars().filter_map(move |ch| {
+        let at = ((pen + 8) >> 4) as i32;
+        // (an emoji is a square as high as a capital and its accent, sitting on the baseline)
+        if let Some(i) = emoji::index(ch) {
+            let side = face.ascent * sc / 100;
+            pen += (side + side / 10) as i64 * 16;
+            return Some(Piece::Emoji(i, DRect::new(at, y + side * 12 / 100, side, side)));
+        }
+        // (a variation selector after an emoji says nothing of its own)
+        if ch == '\u{FE0F}' {
+            return None;
+        }
+        let (g, ch) = match face.glyph(ch) {
+            Some(g) => (g, ch),
+            None => (face.glyph('?')?, '?'),
+        };
+        pen += (g.adv as i32 * sc / 100) as i64;
+        let r = DRect::new(
+            at + (g.bx as i32 * sc).div_euclid(100),
+            y + (g.by as i32 * sc).div_euclid(100),
+            (g.w as i32 * sc + 99) / 100,
+            (g.h as i32 * sc + 99) / 100,
+        );
+        Some(Piece::Glyph(g, ch, r))
+    })
+}
+
+/// Draw a line of text: the font's own way where nothing differs from it, else glyph by glyph.
+fn label(c: &mut Canvas<'_>, x: i32, y: i32, face: &Face, colour: u32, alpha: u32, s: &str) {
+    let sc = text_scale();
+    if sc == 100 && !s.chars().any(|ch| emoji::index(ch).is_some() || ch == '\u{FE0F}') {
+        c.label(x, y, face, colour, alpha, s);
+        return;
+    }
+    for p in pieces(face, x as i64, y, sc, s) {
+        match p {
+            Piece::Emoji(i, r) => emoji::draw(c, i, r.x, r.y, r.w, alpha),
+            Piece::Glyph(g, _, r) if sc != 100 => scaled_glyph(c, face, g, r.x, r.y, sc, colour, alpha),
+            // (the one glyph, at the pen's place)
+            Piece::Glyph(g, ch, r) => {
+                let mut buf = [0u8; 4];
+                c.label(r.x - g.bx as i32, y, face, colour, alpha, ch.encode_utf8(&mut buf));
+            }
+        }
+    }
+}
 
 fn rect(r: metallium_draw::Rect) -> Rect {
     let r = sane_rect(r);
@@ -52,18 +123,16 @@ const FAR: i32 = 1 << 24;
 impl Measure for SoftMeasure {
     fn label_bounds(&self, id: FaceId, x: i32, y: i32, s: &str) -> DRect {
         let (x, y) = (x.clamp(-FAR, FAR), y.clamp(-FAR, FAR));
-        let f = face(id);
-        let mut pen = x as i64 * 16;
         let mut r = DRect::default();
-        for ch in s.chars() {
-            let Some(g) = f.glyph(ch).or_else(|| f.glyph('?')) else {
-                continue;
+        let sc = text_scale();
+        for p in pieces(face(id), x as i64, y, sc, s) {
+            let ink = match p {
+                Piece::Glyph(_, _, ink) | Piece::Emoji(_, ink) => ink,
             };
-            if g.w > 0 && g.h > 0 {
-                let gx = (((pen + 8) >> 4) + g.bx as i64) as i32;
-                r = r.union(&DRect::new(gx, y + g.by as i32, g.w as i32, g.h as i32));
+            if ink.w > 0 && ink.h > 0 {
+                // (the smoothing of an enlarged glyph reaches one pixel round it)
+                r = r.union(&if sc == 100 { ink } else { DRect::new(ink.x - 1, ink.y - 1, ink.w + 2, ink.h + 2) });
             }
-            pen += g.adv as i64;
         }
         r
     }
@@ -127,20 +196,6 @@ pub fn mono_label(
     let face = &typeface::MONO;
     let sc = percent.clamp(100, 400);
     let cell = mono_cell(sc).0 as i64;
-    let clip = c.clip();
-    let cov = |g: &typeface::Glyph, sx: i32, sy: i32| -> i32 {
-        if sx < 0 || sy < 0 || sx >= g.w as i32 || sy >= g.h as i32 {
-            return 0;
-        }
-        let i = (sy * g.w as i32 + sx) as usize;
-        let byte = face.data[g.off as usize + i / 2];
-        (if i.is_multiple_of(2) {
-            byte & 15
-        } else {
-            byte >> 4
-        }) as i32
-            * 17
-    };
     let mut pen = x as i64 * 16;
     for ch in s.chars() {
         let Some(g) = face.glyph(ch).or_else(|| face.glyph('?')) else {
@@ -149,37 +204,45 @@ pub fn mono_label(
         if g.w > 0 && g.h > 0 {
             let gx = (((pen + 8) >> 4) + (g.bx as i64 * sc as i64).div_euclid(100)) as i32;
             let gy = y + (g.by as i32 * sc).div_euclid(100);
-            let (dw, dh) = ((g.w as i32 * sc + 99) / 100, (g.h as i32 * sc + 99) / 100);
-            // (a glyph wholly outside the clip draws nothing: the cost of a long line is what is on the canvas)
-            let seen = gx + dw >= clip.x - 1
-                && gx <= clip.right()
-                && gy + dh >= clip.y - 1
-                && gy <= clip.bottom();
-            if seen {
-                for dy in -1..=dh {
-                    // the source row under this row's middle, in 1/256 pixels
-                    let fy = ((2 * dy + 1) * 100 * 128) / sc - 128;
-                    let (y0, ty) = (fy >> 8, fy & 255);
-                    for dx in -1..=dw {
-                        let fx = ((2 * dx + 1) * 100 * 128) / sc - 128;
-                        let (x0, tx) = (fx >> 8, fx & 255);
-                        let top = cov(g, x0, y0) * (256 - tx) + cov(g, x0 + 1, y0) * tx;
-                        let bottom = cov(g, x0, y0 + 1) * (256 - tx) + cov(g, x0 + 1, y0 + 1) * tx;
-                        let a = ((top * (256 - ty) + bottom * ty) >> 16) as u32;
-                        if a != 0 {
-                            c.fill_blend(
-                                Rect::new(gx + dx, gy + dy, 1, 1),
-                                colour,
-                                (a.min(255) * sane_alpha(alpha) + 127) / 255,
-                            );
-                        }
-                    }
-                }
-            }
+            scaled_glyph(c, face, g, gx, gy, sc, colour, sane_alpha(alpha));
         }
         pen += cell * 16;
     }
     (((pen + 8) >> 4) - x as i64) as i32
+}
+
+/// Glyph `g` of `face` at `sc` percent with its ink's top left at (gx, gy), enlarged smoothly (bilinear on its coverage).
+#[allow(clippy::too_many_arguments)]
+fn scaled_glyph(c: &mut Canvas<'_>, face: &Face, g: &typeface::Glyph, gx: i32, gy: i32, sc: i32, colour: u32, alpha: u32) {
+    let clip = c.clip();
+    let cov = |sx: i32, sy: i32| -> i32 {
+        if sx < 0 || sy < 0 || sx >= g.w as i32 || sy >= g.h as i32 {
+            return 0;
+        }
+        let i = (sy * g.w as i32 + sx) as usize;
+        let byte = face.data[g.off as usize + i / 2];
+        (if i.is_multiple_of(2) { byte & 15 } else { byte >> 4 }) as i32 * 17
+    };
+    let (dw, dh) = ((g.w as i32 * sc + 99) / 100, (g.h as i32 * sc + 99) / 100);
+    // (a glyph wholly outside the clip draws nothing: the cost of a long line is what is on the canvas)
+    if !(gx + dw >= clip.x - 1 && gx <= clip.right() && gy + dh >= clip.y - 1 && gy <= clip.bottom()) {
+        return;
+    }
+    for dy in -1..=dh {
+        // the source row under this row's middle, in 1/256 pixels
+        let fy = ((2 * dy + 1) * 100 * 128) / sc - 128;
+        let (y0, ty) = (fy >> 8, fy & 255);
+        for dx in -1..=dw {
+            let fx = ((2 * dx + 1) * 100 * 128) / sc - 128;
+            let (x0, tx) = (fx >> 8, fx & 255);
+            let top = cov(x0, y0) * (256 - tx) + cov(x0 + 1, y0) * tx;
+            let bottom = cov(x0, y0 + 1) * (256 - tx) + cov(x0 + 1, y0 + 1) * tx;
+            let a = ((top * (256 - ty) + bottom * ty) >> 16) as u32;
+            if a != 0 {
+                c.fill_blend(Rect::new(gx + dx, gy + dy, 1, 1), colour, (a.min(255) * alpha + 127) / 255);
+            }
+        }
+    }
 }
 
 /// What a run did, for tests and for the compositor's own statistics.
@@ -380,7 +443,8 @@ pub fn render_at_hooks(
                 alpha,
                 text,
             } => {
-                canvas.label(
+                label(
+                    canvas,
                     x.clamp(-FAR, FAR) + ox,
                     y.clamp(-FAR, FAR) + oy,
                     face(id),

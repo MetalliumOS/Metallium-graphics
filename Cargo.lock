@@ -21,7 +21,7 @@ dependencies = [
 [[package]]
 name = "metallium-gfx"
 version = "0.1.0"
-source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=a1fab94#a1fab948e6238811b68b25578af4bcb3d6d2583c"
+source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=aebe072#aebe07278e71f66c808424225c91bf6b82c562f6"
 
 [[package]]
 name = "metallium-glass"
